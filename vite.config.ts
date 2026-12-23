@@ -3,31 +3,8 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { GoogleGenAI } from '@google/genai'
 
-const CANDIDATE_MODELS = [
-  'gemini-2.5-flash',
-  'gemini-flash-latest',
-  'gemini-2.5-flash-lite',
-  'gemini-flash-lite-latest',
-  'gemini-3-flash-preview',
-  'gemini-2.5-pro'
-]
-
-async function generateWithFallback(ai: GoogleGenAI, requestConfig: any) {
-  let lastErr = null
-  for (const model of CANDIDATE_MODELS) {
-    try {
-      const response = await ai.models.generateContent({
-        ...requestConfig,
-        model
-      })
-      return response
-    } catch (err: any) {
-      lastErr = err
-      console.warn(`Tentativa com ${model} falhou:`, err.message?.substring(0, 100))
-    }
-  }
-  throw lastErr
-}
+import { generateWithFallback } from './api/_gemini.js'
+import { sanitizeInternalError } from './api/_security.js'
 
 // Backend proxy plugin to securely handle Gemini API calls
 function geminiApiPlugin() {
@@ -67,9 +44,10 @@ function geminiApiPlugin() {
               res.setHeader('Content-Type', 'application/json')
               res.end(JSON.stringify({ success: true, message: 'Chave API válida e conectada ao Gemini!', responseText: response.text }))
             } catch (err: any) {
-              res.statusCode = 500
+              const safe = sanitizeInternalError(err)
+              res.statusCode = safe.status
               res.setHeader('Content-Type', 'application/json')
-              res.end(JSON.stringify({ success: false, error: err.message || 'Erro ao validar chave Gemini.' }))
+              res.end(JSON.stringify({ success: false, errorCode: safe.errorCode, error: safe.message }))
             }
           })
           return
@@ -204,15 +182,10 @@ Responda ESTRITAMENTE em formato JSON com o seguinte schema:
               res.setHeader('Content-Type', 'application/json')
               res.end(JSON.stringify({ success: true, analysis: parsed }))
             } catch (err: any) {
-              console.error('Erro na análise Gemini:', err)
-              const isQuota = err.message?.includes('429') || err.message?.includes('RESOURCE_EXHAUSTED') || err.status === 429
-              res.statusCode = isQuota ? 429 : 500
+              const safe = sanitizeInternalError(err)
+              res.statusCode = safe.status
               res.setHeader('Content-Type', 'application/json')
-              res.end(JSON.stringify({ 
-                success: false, 
-                error: err.message || 'Erro durante a análise com Gemini',
-                isQuota
-              }))
+              res.end(JSON.stringify({ success: false, errorCode: safe.errorCode, error: safe.message }))
             }
           })
           return
@@ -282,10 +255,10 @@ Retorne o novo JSON no mesmo formato estrito com "recommended_edit", "reasoning_
               res.setHeader('Content-Type', 'application/json')
               res.end(JSON.stringify({ success: true, analysis: parsed }))
             } catch (err: any) {
-              const isQuota = err.message?.includes('429') || err.message?.includes('RESOURCE_EXHAUSTED') || err.status === 429
-              res.statusCode = isQuota ? 429 : 500
+              const safe = sanitizeInternalError(err)
+              res.statusCode = safe.status
               res.setHeader('Content-Type', 'application/json')
-              res.end(JSON.stringify({ success: false, error: err.message, isQuota }))
+              res.end(JSON.stringify({ success: false, errorCode: safe.errorCode, error: safe.message }))
             }
           })
           return

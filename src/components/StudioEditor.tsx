@@ -43,7 +43,7 @@ import {
   DEFAULT_ADJUSTMENTS 
 } from '../types/photo'
 import { ImageEditingService } from '../services/imageEditingService'
-import { GeminiService } from '../services/geminiService'
+import type { AIAnalysisResult } from '../types/photo'
 import { ExportProgress, ExportService } from '../services/exportService'
 import { formatBytes, formatSigned } from '../utils/formatters'
 
@@ -54,6 +54,7 @@ interface StudioEditorProps {
   currentProcessingPhoto: PhotoItem | null
   settings: AppSettings
   onSelectPhoto: (photo: PhotoItem) => void
+  onReanalyze: (photo: PhotoItem, adjustments: PhotoAdjustments, feedback: string) => Promise<AIAnalysisResult | null>
   onUpdatePhotoAdjustments: (photoId: string, adjustments: PhotoAdjustments, newAnalysis?: any) => void
   onApplyAdjustmentsToBatch: (adjustments: PhotoAdjustments) => void
   onStartProcessing: () => void
@@ -76,6 +77,7 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
   settings,
   onSelectPhoto,
   onUpdatePhotoAdjustments,
+  onReanalyze,
   onApplyAdjustmentsToBatch,
   onStartProcessing,
   onCancelProcessing,
@@ -88,8 +90,8 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
   onClearBatch,
   onOpenDuplicateModal
 }) => {
-  // Local active adjustments
-  const [adjustments, setAdjustments] = useState<PhotoAdjustments>({ ...selectedPhoto.userAdjustments })
+  // Active adjustments from the current photo
+  const adjustments = selectedPhoto.userAdjustments
   const [splitPos, setSplitPos] = useState(50) // 0 to 100
   const [isDraggingSplit, setIsDraggingSplit] = useState(false)
   const [zoomLevel, setZoomLevel] = useState(1) // 1, 1.5, 2
@@ -138,17 +140,39 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
     if (hasNext) onSelectPhoto(photos[currentIndex + 1])
   }
 
-  // Synchronize when selected photo changes
+  function renderCanvas(currentAdj: PhotoAdjustments) {
+    if (!canvasRef.current || !imgElementRef.current) return
+    ImageEditingService.renderToCanvas(
+      imgElementRef.current,
+      canvasRef.current,
+      currentAdj,
+      { maxDimension: 1600 }
+    )
+  }
+
+  // Decode only when the source changes; render current adjustments after decoding.
+  const imageUrl = selectedPhoto.originalUrl
+  const latestAdjustments = useRef(adjustments)
   useEffect(() => {
-    setAdjustments({ ...selectedPhoto.userAdjustments })
+    if (!imageUrl) return
+    imgElementRef.current = null
     const img = new Image()
     img.crossOrigin = 'anonymous'
     img.onload = () => {
       imgElementRef.current = img
-      renderCanvas({ ...selectedPhoto.userAdjustments })
+      renderCanvas(latestAdjustments.current)
     }
-    img.src = selectedPhoto.originalUrl
-  }, [selectedPhoto.id])
+    img.src = imageUrl
+    return () => {
+      img.onload = null
+      if (imgElementRef.current === img) imgElementRef.current = null
+    }
+  }, [imageUrl])
+
+  useEffect(() => {
+    latestAdjustments.current = adjustments
+    renderCanvas(adjustments)
+  }, [imageUrl, adjustments])
 
   // Scroll active photo into view in filmstrip
   useEffect(() => {
@@ -195,35 +219,20 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
     }
   }, [currentIndex, hasPrev, hasNext, photos])
 
-  const renderCanvas = (currentAdj: PhotoAdjustments) => {
-    if (!canvasRef.current || !imgElementRef.current) return
-    ImageEditingService.renderToCanvas(
-      imgElementRef.current,
-      canvasRef.current,
-      currentAdj,
-      { maxDimension: 1600 }
-    )
-  }
 
   const handleAdjustmentChange = (key: keyof PhotoAdjustments, value: number) => {
     const updated = { ...adjustments, [key]: value }
-    setAdjustments(updated)
-    renderCanvas(updated)
     onUpdatePhotoAdjustments(selectedPhoto.id, updated)
   }
 
   const handleResetToOriginal = () => {
     const reset = { ...DEFAULT_ADJUSTMENTS }
-    setAdjustments(reset)
-    renderCanvas(reset)
     onUpdatePhotoAdjustments(selectedPhoto.id, reset)
   }
 
   const handleResetToAI = () => {
     if (selectedPhoto.analysis?.recommended_edit) {
       const aiEdits = { ...selectedPhoto.analysis.recommended_edit }
-      setAdjustments(aiEdits)
-      renderCanvas(aiEdits)
       onUpdatePhotoAdjustments(selectedPhoto.id, aiEdits)
     }
   }
@@ -235,19 +244,12 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
 
   const handleReanalyzeWithAI = async (customText?: string) => {
     const textToUse = customText || reanalyzePrompt.trim()
-    if (!textToUse) return
+    if (!textToUse || isReanalyzing || isProcessing) return
     setIsReanalyzing(true)
     setReanalyzeSuccess(false)
     try {
-      const res = await GeminiService.reanalyzePhoto(
-        selectedPhoto.file,
-        adjustments,
-        textToUse,
-        settings.geminiApiKey,
-        imgElementRef.current || undefined
-      )
-      setAdjustments(res.recommended_edit)
-      renderCanvas(res.recommended_edit)
+      const res = await onReanalyze(selectedPhoto, adjustments, textToUse)
+      if (!res) return
       onUpdatePhotoAdjustments(selectedPhoto.id, res.recommended_edit, res)
       setReanalyzeSuccess(true)
       setReanalyzePrompt('')
@@ -1217,6 +1219,7 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
                       <button
                         key={idx}
                         type="button"
+                        disabled={isProcessing || isReanalyzing}
                         onClick={() => {
                           setReanalyzePrompt(chip.text)
                           handleReanalyzeWithAI(chip.text)
@@ -1231,7 +1234,7 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
                   <button
                     type="button"
                     onClick={() => handleReanalyzeWithAI()}
-                    disabled={isReanalyzing || !reanalyzePrompt.trim()}
+                    disabled={isReanalyzing || isProcessing || !reanalyzePrompt.trim()}
                     className="w-full py-2 rounded-xl bg-[#00509E] hover:bg-[#003F7E] text-white text-xs font-bold transition-all flex items-center justify-center gap-1.5 disabled:opacity-40 shadow-sm"
                   >
                     {isReanalyzing ? (

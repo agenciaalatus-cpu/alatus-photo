@@ -39,8 +39,8 @@ export default async function handler(req, res) {
       responseText: response.text 
     })
   } catch (err) {
-    console.error('Erro na validação de chave:', err)
     const sanitized = sanitizeInternalError(err)
+    console.error('Falha na requisição Gemini:', sanitized.errorCode)
     return res.status(sanitized.status).json({ 
       success: false, 
       errorCode: sanitized.errorCode,

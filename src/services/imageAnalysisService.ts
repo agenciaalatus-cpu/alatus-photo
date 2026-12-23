@@ -1,4 +1,5 @@
-import { AIAnalysisResult, PhotoAdjustments, SAFE_BOUNDS, DEFAULT_ADJUSTMENTS } from '../types/photo'
+import type { AIAnalysisResult, PhotoAdjustments } from '../types/photo.ts'
+import { SAFE_BOUNDS, DEFAULT_ADJUSTMENTS } from '../types/photo.ts'
 
 /**
  * Clamps a numerical value within [min, max]

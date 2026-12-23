@@ -149,8 +149,8 @@ Responda ESTRITAMENTE em formato JSON com o seguinte schema:
 
     return res.status(200).json({ success: true, analysis: parsed })
   } catch (err) {
-    console.error('Erro na análise Gemini Vercel:', err)
     const sanitized = sanitizeInternalError(err)
+    console.error('Falha na requisição Gemini:', sanitized.errorCode)
     return res.status(sanitized.status).json({ 
       success: false, 
       errorCode: sanitized.errorCode,

@@ -22,7 +22,7 @@ import {
 } from 'lucide-react'
 import { PhotoItem, PhotoAdjustments, SAFE_BOUNDS, DEFAULT_ADJUSTMENTS, AppSettings } from '../types/photo'
 import { ImageEditingService } from '../services/imageEditingService'
-import { GeminiService } from '../services/geminiService'
+import type { AIAnalysisResult } from '../types/photo'
 import { ExportService } from '../services/exportService'
 import { formatSigned } from '../utils/formatters'
 
@@ -32,6 +32,7 @@ interface DetailEditorModalProps {
   isOpen: boolean
   onClose: () => void
   settings: AppSettings
+  onReanalyze: (photo: PhotoItem, adjustments: PhotoAdjustments, feedback: string) => Promise<AIAnalysisResult | null>
   onUpdatePhotoAdjustments: (photoId: string, newAdjustments: PhotoAdjustments, newAnalysis?: any) => void
   onNavigatePhoto?: (photo: PhotoItem) => void
 }
@@ -43,10 +44,11 @@ export const DetailEditorModal: React.FC<DetailEditorModalProps> = ({
   onClose,
   settings,
   onUpdatePhotoAdjustments,
+  onReanalyze,
   onNavigatePhoto
 }) => {
-  // Local adjustments state
-  const [adjustments, setAdjustments] = useState<PhotoAdjustments>(photo ? { ...photo.userAdjustments } : { ...DEFAULT_ADJUSTMENTS })
+  // Active adjustments from the current photo
+  const adjustments = photo?.userAdjustments || DEFAULT_ADJUSTMENTS
   const [splitPos, setSplitPos] = useState(50) // Percentage 0 to 100
   const [isDraggingSplit, setIsDraggingSplit] = useState(false)
   const [zoomLevel, setZoomLevel] = useState(1) // 1, 1.5, 2
@@ -78,15 +80,6 @@ export const DetailEditorModal: React.FC<DetailEditorModalProps> = ({
     }
   }
 
-  const renderCanvas = (currentAdj: PhotoAdjustments) => {
-    if (!editedCanvasRef.current || !imgElementRef.current) return
-    ImageEditingService.renderToCanvas(
-      imgElementRef.current,
-      editedCanvasRef.current,
-      currentAdj,
-      { maxDimension: 1400 }
-    )
-  }
 
   // Keyboard navigation & shortcuts (Lightroom style)
   useEffect(() => {
@@ -113,69 +106,39 @@ export const DetailEditorModal: React.FC<DetailEditorModalProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [isOpen, photo, photos, currentIndex, hasPrev, hasNext, onClose])
 
-  // Load image element and render
+  function renderCanvas(currentAdj: PhotoAdjustments) {
+    if (!editedCanvasRef.current || !imgElementRef.current) return
+    ImageEditingService.renderToCanvas(
+      imgElementRef.current,
+      editedCanvasRef.current,
+      currentAdj,
+      { maxDimension: 1400 }
+    )
+  }
+
+  // Decode only when the source changes; render current adjustments after decoding.
+  const imageUrl = photo?.originalUrl
+  const latestAdjustments = useRef(adjustments)
   useEffect(() => {
-    if (!photo) return
-    setAdjustments({ ...photo.userAdjustments })
+    if (!isOpen || !imageUrl) return
+    imgElementRef.current = null
     const img = new Image()
     img.crossOrigin = 'anonymous'
     img.onload = () => {
       imgElementRef.current = img
-      renderCanvas({ ...photo.userAdjustments })
+      renderCanvas(latestAdjustments.current)
     }
-    img.src = photo.originalUrl
-  }, [photo?.id])
-
-  if (!isOpen || !photo) return null
-
-  const handleAdjustmentChange = (key: keyof PhotoAdjustments, value: number) => {
-    const updated = { ...adjustments, [key]: value }
-    setAdjustments(updated)
-    renderCanvas(updated)
-    onUpdatePhotoAdjustments(photo.id, updated)
-  }
-
-  const handleResetToAI = () => {
-    if (photo.analysis?.recommended_edit) {
-      const aiEdits = { ...photo.analysis.recommended_edit }
-      setAdjustments(aiEdits)
-      renderCanvas(aiEdits)
-      onUpdatePhotoAdjustments(photo.id, aiEdits)
+    img.src = imageUrl
+    return () => {
+      img.onload = null
+      if (imgElementRef.current === img) imgElementRef.current = null
     }
-  }
+  }, [imageUrl, isOpen])
 
-  const handleResetToOriginal = () => {
-    const reset = { ...DEFAULT_ADJUSTMENTS }
-    setAdjustments(reset)
-    renderCanvas(reset)
-    onUpdatePhotoAdjustments(photo.id, reset)
-  }
-
-  const handleReanalyze = async (customText?: string) => {
-    const textToUse = customText || reanalyzePrompt.trim()
-    if (!textToUse) return
-    setIsReanalyzing(true)
-    setReanalyzeSuccess(false)
-    try {
-      const res = await GeminiService.reanalyzePhoto(
-        photo.file,
-        adjustments,
-        textToUse,
-        settings.geminiApiKey,
-        imgElementRef.current || undefined
-      )
-      setAdjustments(res.recommended_edit)
-      renderCanvas(res.recommended_edit)
-      onUpdatePhotoAdjustments(photo.id, res.recommended_edit, res)
-      setReanalyzeSuccess(true)
-      setReanalyzePrompt('')
-      setTimeout(() => setReanalyzeSuccess(false), 4000)
-    } catch (err: any) {
-      alert(`Erro na reanálise: ${err.message || 'Falha ao processar'}`)
-    } finally {
-      setIsReanalyzing(false)
-    }
-  }
+  useEffect(() => {
+    latestAdjustments.current = adjustments
+    renderCanvas(adjustments)
+  }, [imageUrl, adjustments, isOpen])
 
   // Handle Split comparison drag locked to image boundary with global pointer capture
   useEffect(() => {
@@ -205,6 +168,44 @@ export const DetailEditorModal: React.FC<DetailEditorModalProps> = ({
       window.removeEventListener('pointercancel', handlePointerUp)
     }
   }, [isDraggingSplit])
+
+  if (!isOpen || !photo) return null
+
+  const handleAdjustmentChange = (key: keyof PhotoAdjustments, value: number) => {
+    const updated = { ...adjustments, [key]: value }
+    onUpdatePhotoAdjustments(photo.id, updated)
+  }
+
+  const handleResetToAI = () => {
+    if (photo.analysis?.recommended_edit) {
+      const aiEdits = { ...photo.analysis.recommended_edit }
+      onUpdatePhotoAdjustments(photo.id, aiEdits)
+    }
+  }
+
+  const handleResetToOriginal = () => {
+    const reset = { ...DEFAULT_ADJUSTMENTS }
+    onUpdatePhotoAdjustments(photo.id, reset)
+  }
+
+  const handleReanalyze = async (customText?: string) => {
+    const textToUse = customText || reanalyzePrompt.trim()
+    if (!textToUse || isReanalyzing) return
+    setIsReanalyzing(true)
+    setReanalyzeSuccess(false)
+    try {
+      const res = await onReanalyze(photo, adjustments, textToUse)
+      if (!res) return
+      onUpdatePhotoAdjustments(photo.id, res.recommended_edit, res)
+      setReanalyzeSuccess(true)
+      setReanalyzePrompt('')
+      setTimeout(() => setReanalyzeSuccess(false), 4000)
+    } catch (err: any) {
+      alert(`Erro na reanálise: ${err.message || 'Falha ao processar'}`)
+    } finally {
+      setIsReanalyzing(false)
+    }
+  }
 
   const handleDownloadSingle = async () => {
     await ExportService.exportSinglePhoto(
@@ -864,6 +865,7 @@ export const DetailEditorModal: React.FC<DetailEditorModalProps> = ({
                         <button
                           key={idx}
                           type="button"
+                          disabled={isReanalyzing}
                           onClick={() => {
                             setReanalyzePrompt(item.text)
                             handleReanalyze(item.text)
@@ -884,7 +886,7 @@ export const DetailEditorModal: React.FC<DetailEditorModalProps> = ({
                     {isReanalyzing ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin text-[#FFC72C]" />
-                        <span>O Gemini está reanalisando...</span>
+                        <span>Verificando e reanalisando...</span>
                       </>
                     ) : (
                       <>

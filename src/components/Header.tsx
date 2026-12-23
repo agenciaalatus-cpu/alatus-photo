@@ -1,10 +1,13 @@
 import React from 'react'
-import { Settings, History, Sun, Moon, CheckCircle2, AlertCircle } from 'lucide-react'
+import { Settings, History, Sun, Moon } from 'lucide-react'
+import type { RunStatus } from '../services/geminiRun'
 import { AppSettings } from '../types/photo'
 import { AlatusLogo } from './AlatusLogo'
 
 interface HeaderProps {
   settings: AppSettings
+  connectionStatus: RunStatus | null
+  isProcessing: boolean
   onOpenSettings: () => void
   onOpenHistory: () => void
   onToggleTheme: () => void
@@ -16,6 +19,8 @@ interface HeaderProps {
 
 export const Header: React.FC<HeaderProps> = ({
   settings,
+  connectionStatus,
+  isProcessing,
   onOpenSettings,
   onOpenHistory,
   onToggleTheme,
@@ -25,7 +30,17 @@ export const Header: React.FC<HeaderProps> = ({
   onToggleViewMode
 }) => {
   const isDark = settings.theme === 'dark'
-  const hasKey = Boolean(settings.geminiApiKey?.trim())
+  const phase = connectionStatus?.phase
+  const statusText = phase === 'checking' ? 'Testando Gemini…'
+    : phase === 'gemini' ? (isProcessing ? 'Gemini: teste aprovado' : 'Último teste Gemini: OK')
+    : phase === 'awaiting' ? 'Gemini: aguardando decisão'
+    : phase === 'local' ? (isProcessing ? 'Motor local autorizado' : 'Último processamento: motor local')
+    : phase === 'stopped' ? 'Processamento pausado'
+    : 'Gemini: não testado'
+  const statusColor = phase === 'gemini' ? 'bg-emerald-500'
+    : phase === 'checking' ? 'bg-sky-400 animate-pulse'
+    : phase === 'local' || phase === 'awaiting' || phase === 'stopped' ? 'bg-amber-500'
+    : 'bg-gray-400'
 
   return (
     <header className="sticky top-0 z-40 w-full border-b border-[var(--border-color)] bg-[var(--bg-app)]/90 backdrop-blur-xl px-4 sm:px-8 py-3 transition-all shadow-sm">
@@ -65,18 +80,13 @@ export const Header: React.FC<HeaderProps> = ({
 
         {/* Right Actions */}
         <div className="flex items-center gap-2 sm:gap-3">
-          {/* API Status Pill with live glowing dot & explicit engine tag (Requirement 8) */}
           <button
             onClick={onOpenSettings}
-            className={`hidden sm:flex items-center gap-2 text-xs font-semibold px-3 py-1.5 rounded-full border transition-all ${
-              hasKey
-                ? 'bg-[#00509E]/15 border-[#00509E]/40 text-[#1A6DC2] hover:bg-[#00509E]/25 shadow-sm'
-                : 'bg-amber-500/10 border-amber-500/30 text-amber-400 hover:bg-amber-500/20 shadow-sm'
-            }`}
-            title={hasKey ? 'Chave Gemini conectada e ativa (IA Remota)' : 'Sem chave: Usando Motor Heurístico Local. Clique para configurar chave Gemini'}
+            className="hidden sm:flex items-center gap-2 text-xs font-semibold px-3 py-1.5 rounded-full border border-[var(--border-color)] bg-[var(--bg-elevated)] transition-all text-[var(--text-primary)]"
+            title={connectionStatus?.reason || statusText}
           >
-            <span className={`w-2 h-2 rounded-full ${hasKey ? 'bg-emerald-400 shadow-[0_0_8px_#34d399]' : 'bg-amber-400 animate-pulse'}`} />
-            <span>{hasKey ? 'IA: Gemini 2.5 Flash' : 'Motor Local (Heurístico)'}</span>
+            <span className={`w-2 h-2 rounded-full ${statusColor}`} />
+            <span role="status">{statusText}</span>
           </button>
 
           {/* Theme Toggle */}
@@ -112,6 +122,10 @@ export const Header: React.FC<HeaderProps> = ({
             <span className="hidden md:inline font-medium">Configurações</span>
           </button>
         </div>
+      </div>
+      <div role="status" className="sm:hidden flex items-center gap-2 pt-2 text-xs font-medium text-[var(--text-secondary)]">
+        <span className={`w-2 h-2 rounded-full ${statusColor}`} />
+        {statusText}
       </div>
     </header>
   )

@@ -1,4 +1,4 @@
-import { GoogleGenAI } from '@google/genai'
+import { sanitizeInternalError } from './_security.js'
 
 export const CANDIDATE_MODELS = [
   'gemini-2.5-flash',
@@ -11,6 +11,7 @@ export const CANDIDATE_MODELS = [
 
 export async function generateWithFallback(ai, requestConfig) {
   let lastErr = null
+  let quotaError = null
   for (const model of CANDIDATE_MODELS) {
     try {
       const response = await ai.models.generateContent({
@@ -20,8 +21,13 @@ export async function generateWithFallback(ai, requestConfig) {
       return response
     } catch (err) {
       lastErr = err
-      console.warn(`Tentativa com ${model} falhou:`, err.message?.substring(0, 100))
+      const safeError = sanitizeInternalError(err)
+      console.warn(`Tentativa com ${model} falhou:`, safeError.errorCode)
+      // An invalid credential will not be repaired by trying another model.
+      if (safeError.errorCode === 'INVALID_API_KEY') throw err
+      // A quota error is more useful than a subsequent unavailable-model error.
+      if (safeError.errorCode === 'QUOTA_EXCEEDED') quotaError = err
     }
   }
-  throw lastErr
+  throw quotaError || lastErr
 }

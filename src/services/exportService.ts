@@ -1,6 +1,6 @@
 import JSZip from 'jszip'
-import { PhotoItem, AppSettings } from '../types/photo'
-import { ImageEditingService } from './imageEditingService'
+import type { PhotoItem, AppSettings } from '../types/photo.ts'
+import { ImageEditingService } from './imageEditingService.ts'
 
 export interface ExportProgress {
   current: number
@@ -91,6 +91,7 @@ export class ExportService {
     const zip = new JSZip()
     const folder = zip.folder('fotos_editadas_ai') || zip
     const total = photos.length
+    const usedNames = new Set<string>()
     const quality = settings.exportQuality / 100
 
     for (let i = 0; i < total; i++) {
@@ -106,20 +107,23 @@ export class ExportService {
 
       try {
         const img = await this.loadImage(photo.originalUrl)
-        // If image was only analyzed without edits, apply original; otherwise apply adjustments
-        const adjustmentsToApply = photo.isOnlyAnalyzed
-          ? { ...photo.userAdjustments, exposure: 0, contrast: 0, highlights: 0, shadows: 0, saturation: 0, vibrance: 0, temperature: 0, tint: 0, whites: 0, blacks: 0, sharpness: 0, noise_reduction: 0 }
-          : photo.userAdjustments
-
+        // Analysis-only photos already have neutral adjustments; manual changes remain valid.
         const blob = await ImageEditingService.exportProcessedImage(
           img,
-          adjustmentsToApply,
+          photo.userAdjustments,
           settings.exportFormat,
           quality
         )
 
-        const exportName = this.getExportFilename(photo.filename, settings.exportSuffix, settings.exportFormat)
-        folder.file(exportName, blob)
+        const desiredName = this.getExportFilename(photo.filename, settings.exportSuffix, settings.exportFormat)
+        const dot = desiredName.lastIndexOf('.')
+        let exportName = desiredName
+        let copy = 2
+        while (usedNames.has(exportName.toLowerCase())) {
+          exportName = `${desiredName.slice(0, dot)}_${copy++}${desiredName.slice(dot)}`
+        }
+        usedNames.add(exportName.toLowerCase())
+        folder.file(exportName, await blob.arrayBuffer())
         result.successCount++
       } catch (err: any) {
         console.error(`Erro ao exportar foto ${photo.filename}:`, err)
@@ -130,13 +134,14 @@ export class ExportService {
           reason: err.message || 'Falha ao renderizar ou compactar imagem'
         })
       }
+      // Let the browser repaint the progress between large image renders.
+      await new Promise<void>((resolve) => setTimeout(resolve, 0))
     }
 
     if (result.successCount > 0) {
       const zipContent = await zip.generateAsync({
         type: 'blob',
-        compression: 'DEFLATE',
-        compressionOptions: { level: 6 }
+        compression: 'STORE'
       })
 
       const zipName = `lote_ai_batch_${new Date().toISOString().slice(0, 10)}.zip`

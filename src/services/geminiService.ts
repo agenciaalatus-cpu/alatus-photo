@@ -1,17 +1,16 @@
-import { AIAnalysisResult, PhotoAdjustments, StyleProfile } from '../types/photo'
-import { validateAIAnalysis, analyzeImageLocally } from './imageAnalysisService'
+import type { AIAnalysisResult, PhotoAdjustments, StyleProfile } from '../types/photo.ts'
+import { requestGeminiAnalysis } from './geminiRequest.ts'
+
+// Synthetic 96×64 color chart; no user photo is sent during preflight.
+const TEST_IMAGE = 'iVBORw0KGgoAAAANSUhEUgAAAGAAAABACAIAAABqVuVZAAAAiUlEQVR4nO3QMQ3AIABFQbxUCRN7UwX4YEIEOkgV1UlV/IHkXp6CK1e4Ee4LVwABAgQIECBAgAABAgQIECBAgAABAgQIECBAgAABAgQIECBAgAABOhjovWv0Nnf0vp7ogAABAgQIECBAgAABAgQIECBAgAABAgQIECBAgAABAgQIECBAgAAdDPQDKOlF/4TPxSkAAAAASUVORK5CYII='
 
 export interface AnalyzeOptions {
   apiKey?: string
   styleProfile?: StyleProfile
   customInstruction?: string
-  imgElement?: HTMLImageElement
   signal?: AbortSignal
 }
 
-/**
- * Converts a File or Blob into a base64 string without data prefix
- */
 /**
  * Converts and optimizes an image file into a lightweight base64 string for Gemini analysis,
  * ensuring fast transmission and staying well within Vercel Serverless Function 4.5MB limits.
@@ -23,33 +22,37 @@ export async function fileToBase64(file: File | Blob, maxDimension = 1400): Prom
     img.crossOrigin = 'anonymous'
     img.onload = () => {
       URL.revokeObjectURL(url)
-      let w = img.naturalWidth || 800
-      let h = img.naturalHeight || 600
+      try {
+        let w = img.naturalWidth || 800
+        let h = img.naturalHeight || 600
 
-      // Downsample if larger than maxDimension
-      if (w > maxDimension || h > maxDimension) {
-        const ratio = Math.min(maxDimension / w, maxDimension / h)
-        w = Math.round(w * ratio)
-        h = Math.round(h * ratio)
-      }
+        // Downsample if larger than maxDimension
+        if (w > maxDimension || h > maxDimension) {
+          const ratio = Math.min(maxDimension / w, maxDimension / h)
+          w = Math.max(1, Math.round(w * ratio))
+          h = Math.max(1, Math.round(h * ratio))
+        }
 
-      const canvas = document.createElement('canvas')
-      canvas.width = w
-      canvas.height = h
-      const ctx = canvas.getContext('2d')
-      if (!ctx) {
-        // Fallback to direct file reader
-        directFileReader(file).then(resolve).catch(reject)
-        return
-      }
+        const canvas = document.createElement('canvas')
+        canvas.width = w
+        canvas.height = h
+        const ctx = canvas.getContext('2d')
+        if (!ctx) {
+          // Fallback to direct file reader
+          directFileReader(file).then(resolve).catch(reject)
+          return
+        }
 
-      ctx.drawImage(img, 0, 0, w, h)
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.85)
-      const match = dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/)
-      if (match) {
-        resolve({ mimeType: match[1], base64: match[2] })
-      } else {
-        directFileReader(file).then(resolve).catch(reject)
+        ctx.drawImage(img, 0, 0, w, h)
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.85)
+        const match = dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/)
+        if (match) {
+          resolve({ mimeType: match[1], base64: match[2] })
+        } else {
+          directFileReader(file).then(resolve).catch(reject)
+        }
+      } catch (error) {
+        reject(error)
       }
     }
     img.onerror = () => {
@@ -82,145 +85,58 @@ function directFileReader(file: File | Blob): Promise<{ base64: string; mimeType
  * Service for communicating with Google Gemini API
  */
 export class GeminiService {
-  /**
-   * Tests if an API key is active and functional
-   */
-  public static async testApiKey(apiKey: string): Promise<{ success: boolean; message: string }> {
-    try {
-      const res = await fetch('/api/test-key', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ apiKey })
-      })
+  /** Check real image analysis without uploading any of the user's photographs. */
+  static async checkConnection(apiKey?: string, signal?: AbortSignal): Promise<void> {
+    await requestGeminiAnalysis('/api/analyze-photo', {
+      apiKey: apiKey?.trim() || undefined,
+      base64Image: TEST_IMAGE,
+      mimeType: 'image/png',
+      styleProfile: 'natural',
+      filename: 'alatus-connection-test.png'
+    }, signal)
+  }
 
-      const data = await res.json()
-      if (!res.ok) {
-        return { success: false, message: data.error || 'Erro ao conectar à API do Gemini.' }
-      }
-      return { success: true, message: data.message || 'Conexão estabelecida com sucesso!' }
-    } catch (err: any) {
-      return { success: false, message: err.message || 'Falha de rede ao conectar à API.' }
+  static async testApiKey(apiKey: string): Promise<{ success: boolean; message: string }> {
+    try {
+      await this.checkConnection(apiKey)
+      return { success: true, message: 'Gemini conectado: análise de imagem validada com sucesso.' }
+    } catch (error) {
+      return { success: false, message: error instanceof Error ? error.message : 'Falha ao testar a conexão.' }
     }
   }
 
-  /**
-   * Analyzes an individual photo using Gemini API.
-   * If no API key is configured or offline, falls back to the intelligent heuristic engine
-   * and flags simulated = true.
-   */
-  public static async analyzePhoto(
-    file: File,
-    options: AnalyzeOptions = {},
-    _retryCount: number = 0
-  ): Promise<AIAnalysisResult> {
-    const { apiKey, styleProfile = 'natural', customInstruction = '', imgElement, signal } = options
-
-    try {
-      const { base64, mimeType } = await fileToBase64(file)
-
-      const response = await fetch('/api/analyze-photo', {
-        method: 'POST',
-        signal,
-        headers: {
-          'Content-Type': 'application/json',
-          ...(apiKey ? { 'x-gemini-key': apiKey } : {})
-        },
-        body: JSON.stringify({
-          apiKey,
-          base64Image: base64,
-          mimeType,
-          styleProfile,
-          customInstruction,
-          filename: file.name
-        })
-      })
-
-      const data = await response.json()
-
-      if (!response.ok) {
-        if (signal?.aborted) {
-          throw new DOMException('Requisição cancelada pelo usuário', 'AbortError')
-        }
-
-        // If quota exhausted (429), server error (500), or no API key, gracefully fallback to local intelligent engine
-        if (imgElement) {
-          console.warn('API Gemini retornou status não-200. Ativando motor de edição local heurístico:', data.error || response.status)
-          const fallbackAnalysis = await analyzeImageLocally(imgElement, styleProfile, customInstruction)
-          if (data.isQuota || data.errorCode === 'QUOTA_EXCEEDED' || data.error?.includes('RESOURCE_EXHAUSTED') || data.error?.includes('quota') || response.status === 429) {
-            fallbackAnalysis.reasoning_summary = `[Modo Heurístico Inteligente]: ${fallbackAnalysis.reasoning_summary}`
-          }
-          return fallbackAnalysis
-        }
-
-        if (data.errorCode === 'NO_API_KEY' || data.error === 'NO_API_KEY') {
-          throw new Error('Chave Gemini API não informada. Configure em Configurações.')
-        }
-
-        throw new Error(data.error || 'Erro na análise da imagem pelo Gemini')
-      }
-
-      // Validate the structured JSON
-      return validateAIAnalysis(data.analysis)
-    } catch (err: any) {
-      if (err.name === 'AbortError' || signal?.aborted) {
-        throw err
-      }
-
-      // If error occurs and we have an image element, fallback gracefully so editing is never blocked
-      if (imgElement) {
-        console.warn('Erro na requisição Gemini, fallback para motor heurístico:', err.message)
-        const local = await analyzeImageLocally(imgElement, styleProfile, customInstruction)
-        return local
-      }
-
-      throw err
-    }
+  /** Remote-only. The processing coordinator decides whether to offer local mode. */
+  static async analyzePhoto(file: File, options: AnalyzeOptions = {}): Promise<AIAnalysisResult> {
+    const { apiKey, styleProfile = 'natural', customInstruction = '', signal } = options
+    const { base64, mimeType } = await fileToBase64(file)
+    return requestGeminiAnalysis('/api/analyze-photo', {
+      apiKey: apiKey?.trim() || undefined,
+      base64Image: base64,
+      mimeType,
+      styleProfile,
+      customInstruction,
+      filename: file.name
+    }, signal)
   }
 
-  /**
-   * Reanalyzes a photo based on user feedback and existing adjustments
-   */
-  public static async reanalyzePhoto(
+  static async reanalyzePhoto(
     file: File,
     currentAdjustments: PhotoAdjustments,
     userFeedback: string,
     apiKey?: string,
-    imgElement?: HTMLImageElement
+    signal?: AbortSignal
   ): Promise<AIAnalysisResult> {
-    try {
-      const { base64, mimeType } = await fileToBase64(file)
-
-      const response = await fetch('/api/reanalyze-photo', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          apiKey,
-          base64Image: base64,
-          mimeType,
-          currentAdjustments,
-          userFeedback
-        })
-      })
-
-      const data = await response.json()
-
-      if (!response.ok) {
-        if (imgElement) {
-          return this.applyLocalReanalysis(currentAdjustments, userFeedback)
-        }
-        throw new Error(data.error || 'Erro ao reanalisar foto')
-      }
-
-      return validateAIAnalysis(data.analysis)
-    } catch (err: any) {
-      if (imgElement) {
-        return this.applyLocalReanalysis(currentAdjustments, userFeedback)
-      }
-      throw err
-    }
+    const { base64, mimeType } = await fileToBase64(file)
+    return requestGeminiAnalysis('/api/reanalyze-photo', {
+      apiKey: apiKey?.trim() || undefined,
+      base64Image: base64,
+      mimeType,
+      currentAdjustments,
+      userFeedback
+    }, signal, currentAdjustments)
   }
 
-  private static applyLocalReanalysis(
+  static applyLocalReanalysis(
     currentAdjustments: PhotoAdjustments,
     userFeedback: string
   ): AIAnalysisResult {
