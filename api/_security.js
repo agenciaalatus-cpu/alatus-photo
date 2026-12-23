@@ -89,10 +89,11 @@ export function validatePhotoPayload(data) {
  * Sanitizes errors so internal stack traces, API keys, and private URLs are never leaked to clients.
  */
 export function sanitizeInternalError(err) {
-  const errMsg = String(err?.message || err || '')
+  const errMsg = String(err?.message || err || '').toLowerCase()
+  const status = Number(err?.status || err?.code || 0)
   
   // Check for quota exhaustion / 429
-  if (errMsg.includes('429') || errMsg.includes('RESOURCE_EXHAUSTED') || errMsg.includes('quota') || err?.status === 429) {
+  if (errMsg.includes('429') || errMsg.includes('resource_exhausted') || errMsg.includes('quota') || status === 429) {
     return {
       status: 429,
       errorCode: 'QUOTA_EXCEEDED',
@@ -101,7 +102,7 @@ export function sanitizeInternalError(err) {
   }
 
   // Check for invalid API key
-  if (errMsg.includes('API_KEY_INVALID') || errMsg.includes('key not valid') || errMsg.includes('PERMISSION_DENIED')) {
+  if (errMsg.includes('api_key_invalid') || errMsg.includes('key not valid') || errMsg.includes('permission_denied') || errMsg.includes('unauthenticated') || status === 401 || status === 403) {
     return {
       status: 401,
       errorCode: 'INVALID_API_KEY',
@@ -109,8 +110,11 @@ export function sanitizeInternalError(err) {
     }
   }
 
+  if (status === 404 || errMsg.includes('not_found') || errMsg.includes('not found')) {
+    return { status: 404, errorCode: 'MODEL_UNAVAILABLE', message: 'Nenhum modelo Gemini compatível ficou disponível.' }
+  }
   // Check for bad requests
-  if (errMsg.includes('INVALID_ARGUMENT') || errMsg.includes('400')) {
+  if (errMsg.includes('invalid_argument') || status === 400 || errMsg.includes('400')) {
     return {
       status: 400,
       errorCode: 'BAD_REQUEST',

@@ -39,3 +39,16 @@ Testes automatizados incluem gradações tonais, neutralidade, temperatura, satu
 - O processamento continua no Canvas do navegador. Lotes muito grandes podem consumir memória; a migração para Workers/processamento em blocos é uma evolução futura.
 - O ZIP usa armazenamento sem recompressão para favorecer velocidade; pode ser um pouco maior.
 - O foco da fase é o motor, não a escolha estética de perfis/estilos, a calibração das recomendações Gemini ou consistência de cor entre fotografias de um evento (próxima fase).
+
+## Gemini: teste automático e autorização do motor local
+
+Antes de cada lote, tentativa de item com erro ou reanálise individual, o aplicativo envia uma pequena imagem sintética de teste pela mesma rota de análise fotográfica. Não envia uma foto do usuário no teste. A resposta deve conter ajustes fotográficos numéricos válidos; uma resposta HTTP 200 vazia ou incompleta não passa.
+
+- Se o teste passar, as análises seguem automaticamente com Gemini.
+- Se falhar, um diálogo explica o motivo (chave ausente/inválida, cota, limitação de requisições, indisponibilidade, timeout, rede ou resposta inválida). Somente depois de autorização explícita o motor heurístico pode ser utilizado.
+- Se uma requisição falhar durante o lote, os trabalhos pendentes aguardam uma única decisão compartilhada. Não são iniciadas novas análises remotas até a decisão. Resultados concluídos são preservados. Ao pausar, requisições em andamento são canceladas no cliente.
+- A autorização vale somente para o lote ou reanálise atual. Na tentativa seguinte o Gemini será testado novamente. Cada foto mantém a identificação da origem da análise.
+- O teste manual de Configurações usa a mesma verificação e aceita chave do servidor quando o campo estiver vazio. A chave definida no navegador tem prioridade sobre a do servidor.
+- O teste é uma requisição adicional de análise por operação, com possível consumo de cota/custo; a estimativa de uso por foto não contabiliza esse teste. O timeout do cliente é de 60 segundos. O teste não garante que as chamadas seguintes terão cota disponível.
+
+Os testes automatizados simulam a API e cobrem respostas inválidas, sucesso, falha, consentimento, cancelamento, concorrência e reanálise. Para validar com a chave real, abra o preview, clique em Configurações > Testar conexão e inicie um lote pequeno. A chave real não é necessária para os testes automatizados.

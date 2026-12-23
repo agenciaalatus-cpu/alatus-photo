@@ -93,8 +93,8 @@ Retorne o novo JSON no mesmo formato estrito com "recommended_edit", "reasoning_
 
     return res.status(200).json({ success: true, analysis: parsed })
   } catch (err) {
-    console.error('Erro na reanálise Gemini Vercel:', err)
     const sanitized = sanitizeInternalError(err)
+    console.error('Falha na requisição Gemini:', sanitized.errorCode)
     return res.status(sanitized.status).json({
       success: false,
       errorCode: sanitized.errorCode,

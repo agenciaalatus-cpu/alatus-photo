@@ -41,10 +41,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   if (!isOpen) return null
 
   const handleTestKey = async () => {
-    if (!formData.geminiApiKey?.trim()) {
-      setTestResult({ success: false, message: 'Digite uma chave Gemini válida antes de testar.' })
-      return
-    }
     setIsTestingKey(true)
     setTestResult(null)
     try {
@@ -168,6 +164,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <input
                     type="password"
                     value={formData.geminiApiKey}
+                    disabled={isTestingKey}
                     onChange={(e) => {
                       setFormData({ ...formData, geminiApiKey: e.target.value })
                       setTestResult(null)
@@ -188,13 +185,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     ) : (
                       <>
                         <Sparkles className="w-4 h-4 text-[#FFC72C]" />
-                        <span>Testar Chave</span>
+                        <span>Testar conexão</span>
                       </>
                     )}
                   </button>
                 </div>
                 <div className="mt-2 flex items-center justify-between text-xs text-[var(--text-muted)]">
-                  <span>Sua chave é armazenada de forma segura e nunca compartilhada.</span>
+                  <span>Deixe em branco para usar a chave configurada no servidor.</span>
                   <a
                     href="https://aistudio.google.com/app/apikey"
                     target="_blank"
@@ -227,10 +224,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="bg-[var(--bg-subtle)] border border-[var(--border-color-subtle)] rounded-xl p-4 text-xs text-[var(--text-secondary)] space-y-2">
                 <div className="font-bold text-[var(--text-primary)] flex items-center gap-1.5">
                   <Sparkles className="w-3.5 h-3.5 text-[#FFC72C]" />
-                  Fallback Heurístico de Inteligência
+                  Verificação automática do Gemini
                 </div>
                 <p>
-                  Caso você processe fotos sem chave ou atinja os limites da sua cota, o aplicativo utilizará automaticamente nosso motor heurístico local de calibração fotográfica para que seu fluxo de trabalho nunca seja interrompido.
+                  Antes de cada lote, nova tentativa ou reanálise, uma imagem de teste valida a conexão real com o Gemini. Se falhar, você decide se autoriza o motor heurístico local ou pausa o processamento. O teste pode consumir cota da API.
                 </p>
               </div>
             </div>

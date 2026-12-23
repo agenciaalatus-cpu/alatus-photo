@@ -13,10 +13,14 @@ import {
   AppSettings, 
   BatchSession, 
   PhotoAdjustments, 
+  AIAnalysisResult,
   DEFAULT_ADJUSTMENTS 
 } from './types/photo'
 import { StorageService, DEFAULT_SETTINGS } from './services/storageService'
 import { GeminiService } from './services/geminiService'
+import { GeminiRun } from './services/geminiRun'
+import type { FallbackRequest, RunStatus } from './services/geminiRun'
+import { GeminiFallbackDialog } from './components/GeminiFallbackDialog'
 import { analyzeImageLocally } from './services/imageAnalysisService'
 import { ImageEditingService } from './services/imageEditingService'
 import { ExportService, ExportProgress } from './services/exportService'
@@ -42,8 +46,10 @@ export function App() {
   // Processing state
   const [isProcessing, setIsProcessing] = useState(false)
   const [currentProcessingPhoto, setCurrentProcessingPhoto] = useState<PhotoItem | null>(null)
-  const isCancelledRef = useRef(false)
-  const abortControllerRef = useRef<AbortController | null>(null)
+  const activeRunRef = useRef<GeminiRun | null>(null)
+  const [connectionStatus, setConnectionStatus] = useState<RunStatus | null>(null)
+  const [fallbackRequest, setFallbackRequest] = useState<FallbackRequest | null>(null)
+  const fallbackResolver = useRef<((accepted: boolean) => void) | null>(null)
 
   // Export state
   const [isExporting, setIsExporting] = useState(false)
@@ -72,6 +78,9 @@ export function App() {
     const next = { ...settings, ...updated }
     setSettings(next)
     StorageService.saveSettings(next)
+    if (updated.geminiApiKey !== undefined && updated.geminiApiKey !== settings.geminiApiKey && !activeRunRef.current) {
+      setConnectionStatus(null)
+    }
   }
 
   const handleToggleTheme = () => {
@@ -143,109 +152,92 @@ export function App() {
     )
   }
 
-  // Process a single photo item with continuous, realistic progress tracking
-  const processSinglePhoto = async (photo: PhotoItem): Promise<PhotoItem> => {
-    let currentProgress = 5
-    updatePhoto(photo.id, {
-      status: 'analyzing',
-      statusMessage: 'Carregando e decodificando imagem...',
-      progress: currentProgress
-    })
+  const resolveFallback = (accepted: boolean) => {
+    const resolve = fallbackResolver.current
+    fallbackResolver.current = null
+    setFallbackRequest(null)
+    resolve?.(accepted)
+  }
 
-    // 1. Load Image Element for analysis & canvas rendering
-    const img = new Image()
-    img.crossOrigin = 'anonymous'
-    await new Promise((resolve) => {
-      img.onload = () => resolve(true)
-      img.onerror = () => resolve(false)
-      img.src = photo.originalUrl
-    })
+  const beginRun = () => {
+    if (activeRunRef.current) return null
+    const run = new GeminiRun(
+      (request) => new Promise<boolean>((resolve) => {
+        fallbackResolver.current = resolve
+        setFallbackRequest(request)
+      }),
+      setConnectionStatus
+    )
+    activeRunRef.current = run
+    setIsProcessing(true)
+    return run
+  }
 
-    currentProgress = 15
-    updatePhoto(photo.id, {
-      statusMessage: 'Iniciando análise com IA...',
-      progress: currentProgress
-    })
+  const finishRun = (run: GeminiRun) => {
+    if (activeRunRef.current !== run) return
+    resolveFallback(false)
+    activeRunRef.current = null
+    setIsProcessing(false)
+    setCurrentProcessingPhoto(null)
+  }
 
-    // Continuous ticker that smoothly advances progress during Gemini's network latency
-    let tickerInterval: any = null
-    tickerInterval = setInterval(() => {
-      if (isCancelledRef.current) {
-        clearInterval(tickerInterval)
-        return
-      }
-      if (currentProgress < 78) {
-        const step = currentProgress < 35 ? 3 : currentProgress < 58 ? 2 : 1
-        currentProgress = Math.min(78, currentProgress + step)
+  const handleCancelProcessing = () => {
+    activeRunRef.current?.stop('Processamento pausado pelo usuário.')
+    resolveFallback(false)
+  }
 
-        let msg = 'Analisando iluminação e sombras com Gemini...'
-        if (currentProgress >= 32 && currentProgress < 50) {
-          msg = 'Avaliando contraste e balanço de branco...'
-        } else if (currentProgress >= 50 && currentProgress < 68) {
-          msg = 'Calculando tons de pele e saturação...'
-        } else if (currentProgress >= 68) {
-          msg = 'Finalizando diagnóstico fotográfico...'
-        }
-
-        updatePhoto(photo.id, {
-          progress: currentProgress,
-          statusMessage: msg
-        })
-      }
-    }, 130)
-
+  // Local processing is available exclusively through the run's consent gate.
+  const processSinglePhoto = async (photo: PhotoItem, run: GeminiRun): Promise<PhotoItem> => {
+    let progress = 5
+    let ticker: ReturnType<typeof setInterval> | undefined
     try {
-      // Check if user cancelled
-      if (isCancelledRef.current) {
-        updatePhoto(photo.id, { status: 'waiting', progress: 0, statusMessage: 'Pausado' })
-        return { ...photo, status: 'waiting', progress: 0 }
-      }
-
-      // 2. Call Gemini API
-      const analysis = await GeminiService.analyzePhoto(photo.file, {
-        apiKey: settings.geminiApiKey,
-        styleProfile: settings.styleProfile,
-        customInstruction: settings.customInstruction,
-        imgElement: img,
-        signal: abortControllerRef.current?.signal
-      })
-
-      if (tickerInterval) clearInterval(tickerInterval)
-
-      // Check if user cancelled while waiting
-      if (isCancelledRef.current) {
-        updatePhoto(photo.id, { status: 'waiting', progress: 0, statusMessage: 'Pausado' })
-        return { ...photo, status: 'waiting', progress: 0 }
-      }
-
-      // 3. Mark as editing (84%)
-      currentProgress = 84
+      run.signal.throwIfAborted()
       updatePhoto(photo.id, {
-        analysis,
-        status: 'editing',
-        statusMessage: 'Aplicando correções de balanço e exposição...',
-        progress: currentProgress
+        status: 'analyzing', statusMessage: 'Carregando imagem...', progress, errorMessage: undefined
       })
+      const img = new Image()
+      img.crossOrigin = 'anonymous'
+      await new Promise<void>((resolve, reject) => {
+        img.onload = () => resolve()
+        img.onerror = () => reject(new Error('Não foi possível abrir a imagem original.'))
+        img.src = photo.originalUrl
+      })
+      run.signal.throwIfAborted()
+      progress = 15
+      const statusMessage = () => run.mode === 'awaiting' ? 'Aguardando sua decisão sobre o Gemini...'
+        : run.mode === 'local' ? 'Analisando com o motor heurístico autorizado...'
+        : 'Analisando iluminação e cores com Gemini...'
+      updatePhoto(photo.id, { statusMessage: statusMessage(), progress })
+      ticker = setInterval(() => {
+        if (run.signal.aborted) return
+        if (run.mode !== 'awaiting') progress = Math.min(78, progress + (progress < 35 ? 3 : progress < 58 ? 2 : 1))
+        updatePhoto(photo.id, { progress, statusMessage: statusMessage() })
+      }, 150)
 
-      // Small async yield to allow UI repaint
-      await new Promise((r) => setTimeout(r, 50))
+      const analysis = await run.execute(
+        (signal) => GeminiService.analyzePhoto(photo.file, {
+          apiKey: settings.geminiApiKey,
+          styleProfile: settings.styleProfile,
+          customInstruction: settings.customInstruction,
+          signal
+        }),
+        () => {
+          updatePhoto(photo.id, { statusMessage: 'Analisando com o motor heurístico autorizado...' })
+          return analyzeImageLocally(img, settings.styleProfile, settings.customInstruction)
+        }
+      )
+      clearInterval(ticker)
+      run.signal.throwIfAborted()
 
-      // 4. If analysis-only mode, don't apply edits
-      const adjustmentsToApply = settings.analysisOnlyMode
-        ? { ...DEFAULT_ADJUSTMENTS }
-        : analysis.recommended_edit
-
-      // 5. Render preview URL non-destructively (94%)
-      currentProgress = 94
       updatePhoto(photo.id, {
-        status: 'editing',
-        statusMessage: 'Renderizando nitidez e curvas fotográficas...',
-        progress: currentProgress
+        analysis, status: 'editing', statusMessage: 'Aplicando correções de balanço e exposição...', progress: 84
       })
-
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      run.signal.throwIfAborted()
+      const adjustmentsToApply = settings.analysisOnlyMode ? { ...DEFAULT_ADJUSTMENTS } : analysis.recommended_edit
+      updatePhoto(photo.id, { statusMessage: 'Renderizando nitidez e curvas fotográficas...', progress: 94 })
       const editedUrl = ImageEditingService.generatePreviewUrl(img, adjustmentsToApply, 800)
-
-      await new Promise((r) => setTimeout(r, 40))
+      run.signal.throwIfAborted()
 
       const updatedItem: PhotoItem = {
         ...photo,
@@ -254,110 +246,65 @@ export function App() {
         editedUrl,
         isOnlyAnalyzed: settings.analysisOnlyMode,
         status: 'completed',
-        statusMessage: 'Concluído com sucesso',
+        statusMessage: analysis.simulated ? 'Concluído com motor heurístico' : 'Concluído com Gemini',
+        errorMessage: undefined,
         progress: 100
       }
-
-      // Record successful processing for cost monitoring
-      StorageService.recordPhotoProcessed(Boolean(analysis && !analysis.simulated))
-
-      setPhotos((prev) => prev.map((p) => (p.id === photo.id ? updatedItem : p)))
+      StorageService.recordPhotoProcessed(!analysis.simulated)
+      setPhotos((prev) => prev.map((p) => p.id === photo.id ? updatedItem : p))
       return updatedItem
-    } catch (err: any) {
-      if (tickerInterval) clearInterval(tickerInterval)
-
-      // Clean cancellation / abort handling
-      if (isCancelledRef.current || err.name === 'AbortError') {
-        const pausedItem: PhotoItem = {
-          ...photo,
-          status: 'waiting',
-          statusMessage: 'Pausado pelo usuário',
-          progress: 0
-        }
-        setPhotos((prev) => prev.map((p) => (p.id === photo.id ? pausedItem : p)))
-        return pausedItem
+    } catch (err) {
+      const paused = run.signal.aborted
+      const updatedItem: PhotoItem = {
+        ...photo,
+        status: paused ? (photo.status === 'completed' ? 'completed' : 'waiting') : 'error',
+        statusMessage: paused ? 'Pausado pelo usuário' : 'Não foi possível processar a foto',
+        errorMessage: paused ? undefined : err instanceof Error ? err.message : 'Erro durante a análise',
+        progress: paused && photo.status === 'completed' ? 100 : 0
       }
-
-      console.error(`Erro ao processar foto ${photo.filename}:`, err)
-      try {
-        currentProgress = 85
-        updatePhoto(photo.id, {
-          status: 'editing',
-          statusMessage: 'Calculando ajustes otimizados locais...',
-          progress: currentProgress
-        })
-        const fallbackAnalysis = await analyzeImageLocally(img, settings.styleProfile, settings.customInstruction)
-        const adjustmentsToApply = settings.analysisOnlyMode ? { ...DEFAULT_ADJUSTMENTS } : fallbackAnalysis.recommended_edit
-        const editedUrl = ImageEditingService.generatePreviewUrl(img, adjustmentsToApply, 800)
-        const recoveredItem: PhotoItem = {
-          ...photo,
-          analysis: fallbackAnalysis,
-          userAdjustments: adjustmentsToApply,
-          editedUrl,
-          isOnlyAnalyzed: settings.analysisOnlyMode,
-          status: 'completed',
-          statusMessage: 'Concluído com ajustes heurísticos',
-          progress: 100
-        }
-        StorageService.recordPhotoProcessed(false)
-        setPhotos((prev) => prev.map((p) => (p.id === photo.id ? recoveredItem : p)))
-        return recoveredItem
-      } catch (fallbackErr) {
-        let msg = err.message || 'Erro durante a análise'
-        if (msg.includes('quota') || msg.includes('RESOURCE_EXHAUSTED')) {
-          msg = 'Limite temporário da cota da API Gemini.'
-        }
-        const errorItem: PhotoItem = {
-          ...photo,
-          status: 'error',
-          errorMessage: msg,
-          progress: 0
-        }
-        setPhotos((prev) => prev.map((p) => (p.id === photo.id ? errorItem : p)))
-        return errorItem
-      }
+      setPhotos((prev) => prev.map((p) => p.id === photo.id ? updatedItem : p))
+      return updatedItem
+    } finally {
+      if (ticker !== undefined) clearInterval(ticker)
     }
   }
 
-  // Batch Processing Queue with Concurrency
-  const handleStartProcessing = async () => {
-    if (photos.length === 0 || isProcessing) return
+  // Every batch (including individual/batch retries) must pass the real image preflight.
+  const handleStartProcessing = async (ids?: string[]) => {
+    if (activeRunRef.current) return
+    const pendingPhotos = photos.filter((p) =>
+      ids ? ids.includes(p.id) && p.status !== 'analyzing' && p.status !== 'editing' : p.status === 'waiting' || p.status === 'error')
+    if (pendingPhotos.length === 0) return
 
-    // Verify daily limit
     const usage = StorageService.loadUsage()
     if (usage.dailyCount >= (settings.dailyLimit || 100)) {
-      const proceed = confirm(`Você atingiu o limite de uso diário configurado (${usage.dailyCount} / ${settings.dailyLimit || 100} fotos hoje). Deseja continuar o processamento deste lote?`)
-      if (!proceed) return
+      if (!confirm(`Você atingiu o limite de uso diário configurado (${usage.dailyCount} / ${settings.dailyLimit || 100} fotos hoje). Deseja continuar o processamento deste lote?`)) return
     }
 
-    setIsProcessing(true)
-    isCancelledRef.current = false
-    abortControllerRef.current = new AbortController()
-
-    const pendingPhotos = photos.filter((p) => p.status === 'waiting' || p.status === 'error')
-    const maxConcurrency = Math.max(1, Math.min(3, settings.maxConcurrency || 2))
-    let currentIndex = 0
-
-    const runWorker = async () => {
-      while (currentIndex < pendingPhotos.length && !isCancelledRef.current) {
-        const item = pendingPhotos[currentIndex++]
-        if (!item) break
-        setCurrentProcessingPhoto(item)
-        await processSinglePhoto(item)
+    const run = beginRun()
+    if (!run) return
+    let started = false
+    try {
+      await run.preflight((signal) => GeminiService.checkConnection(settings.geminiApiKey, signal))
+      started = true
+      const maxConcurrency = Math.max(1, Math.min(3, settings.maxConcurrency || 2))
+      let currentIndex = 0
+      const runWorker = async () => {
+        while (currentIndex < pendingPhotos.length && !run.signal.aborted) {
+          const item = pendingPhotos[currentIndex++]
+          setCurrentProcessingPhoto(item)
+          await processSinglePhoto(item, run)
+        }
       }
+      await Promise.all(Array.from({ length: maxConcurrency }, () => runWorker()))
+    } catch (error) {
+      if (!run.signal.aborted) run.stop(error instanceof Error ? error.message : 'Não foi possível iniciar o processamento.')
+    } finally {
+      finishRun(run)
     }
 
-    const workers = []
-    for (let i = 0; i < maxConcurrency; i++) {
-      workers.push(runWorker())
-    }
-
-    await Promise.all(workers)
-
-    setIsProcessing(false)
-    setCurrentProcessingPhoto(null)
-
-    // Save batch to history with IndexedDB blob persistence
+    if (!started) return
+    // Preserve completed results in history even when the remaining queue was paused.
     setPhotos((currentPhotos) => {
       const completed = currentPhotos.filter((p) => p.status === 'completed').length
       if (completed > 0) {
@@ -368,7 +315,7 @@ export function App() {
           timestamp: Date.now(),
           photosCount: currentPhotos.length,
           totalBytes: currentPhotos.reduce((a, b) => a + b.fileSize, 0),
-          status: 'completed',
+          status: completed === currentPhotos.length ? 'completed' : 'partial_error',
           photos: currentPhotos
         }
         StorageService.saveBatchToHistory(batchSession).then(() => {
@@ -379,30 +326,34 @@ export function App() {
     })
   }
 
-  const handleCancelProcessing = () => {
-    isCancelledRef.current = true
-    abortControllerRef.current?.abort()
-    setIsProcessing(false)
-    setCurrentProcessingPhoto(null)
-  }
+  const handleRetryPhoto = (photoId: string) => handleStartProcessing([photoId])
 
-  // Retry individual photo
-  const handleRetryPhoto = async (photoId: string) => {
-    const target = photos.find((p) => p.id === photoId)
-    if (!target) return
-    setCurrentProcessingPhoto(target)
-    await processSinglePhoto(target)
-    setCurrentProcessingPhoto(null)
-  }
+  const handleRetryFailedPhotos = () => handleStartProcessing(photos.filter(p => p.status === 'error').map(p => p.id))
 
-  const handleRetryFailedPhotos = () => {
-    setPhotos((prev) =>
-      prev.map((p) => (p.status === 'error' ? { ...p, status: 'waiting', errorMessage: undefined } : p))
-    )
-    setTimeout(() => handleStartProcessing(), 100)
+  const handleReanalyze = async (
+    photo: PhotoItem,
+    adjustments: PhotoAdjustments,
+    feedback: string
+  ): Promise<AIAnalysisResult | null> => {
+    const run = beginRun()
+    if (!run) return null
+    try {
+      await run.preflight((signal) => GeminiService.checkConnection(settings.geminiApiKey, signal))
+      return await run.execute(
+        (signal) => GeminiService.reanalyzePhoto(photo.file, adjustments, feedback, settings.geminiApiKey, signal),
+        () => GeminiService.applyLocalReanalysis(adjustments, feedback)
+      )
+    } catch (error) {
+      if (run.signal.aborted) return null
+      run.stop(error instanceof Error ? error.message : 'Não foi possível concluir a reanálise.')
+      throw error
+    } finally {
+      finishRun(run)
+    }
   }
 
   const handleRemovePhoto = (photoId: string) => {
+    if (activeRunRef.current) return
     setPhotos((prev) => {
       const removed = prev.find((p) => p.id === photoId)
       if (removed?.originalUrl) URL.revokeObjectURL(removed.originalUrl)
@@ -415,6 +366,7 @@ export function App() {
   }
 
   const handleClearBatch = () => {
+    if (activeRunRef.current) return
     if (confirm('Deseja realmente remover todas as fotos deste lote?')) {
       photos.forEach((p) => URL.revokeObjectURL(p.originalUrl))
       setPhotos([])
@@ -425,6 +377,7 @@ export function App() {
 
   // Remove duplicate photos keeping the best photo in each group
   const handleRemoveDuplicates = (photoIdsToRemove: string[]) => {
+    if (activeRunRef.current) return
     if (photoIdsToRemove.length === 0) return
 
     setPhotos((prev) => {
@@ -553,6 +506,7 @@ export function App() {
 
   // Restore past batch from history
   const handleSelectHistoryBatch = (batch: BatchSession) => {
+    if (activeRunRef.current) return
     setPhotos(batch.photos)
   }
 
@@ -561,6 +515,8 @@ export function App() {
       {/* Top Header */}
       <Header
         settings={settings}
+        connectionStatus={connectionStatus}
+        isProcessing={isProcessing}
         onOpenSettings={() => setIsSettingsOpen(true)}
         onOpenHistory={() => setIsHistoryOpen(true)}
         onToggleTheme={handleToggleTheme}
@@ -590,8 +546,9 @@ export function App() {
             settings={settings}
             onSelectPhoto={(photo) => setSelectedPhoto(photo)}
             onUpdatePhotoAdjustments={handleUpdatePhotoAdjustments}
+            onReanalyze={handleReanalyze}
             onApplyAdjustmentsToBatch={handleApplyAdjustmentsToBatch}
-            onStartProcessing={handleStartProcessing}
+            onStartProcessing={() => handleStartProcessing()}
             onCancelProcessing={handleCancelProcessing}
             onOpenExportModal={() => setIsExportModalOpen(true)}
             onExportSinglePhoto={(photo) => ExportService.exportSinglePhoto(photo, settings)}
@@ -611,7 +568,7 @@ export function App() {
               exportProgress={exportProgress}
               currentProcessingPhoto={photos.find((p) => p.id === currentProcessingPhoto?.id) || currentProcessingPhoto}
               settings={settings}
-              onStartProcessing={handleStartProcessing}
+              onStartProcessing={() => handleStartProcessing()}
               onCancelProcessing={handleCancelProcessing}
               onExportBatch={handleExportBatch}
               onOpenExportModal={() => setIsExportModalOpen(true)}
@@ -641,10 +598,8 @@ export function App() {
         settings={settings}
         onUpdateSettings={handleUpdateSettings}
         onRetryFailedPhotos={(failedIds) => {
-          setPhotos((prev) =>
-            prev.map((p) => (failedIds.includes(p.id) ? { ...p, status: 'waiting', errorMessage: undefined } : p))
-          )
-          setTimeout(() => handleStartProcessing(), 100)
+          setIsExportModalOpen(false)
+          void handleStartProcessing(failedIds)
         }}
       />
 
@@ -668,6 +623,7 @@ export function App() {
           }}
           settings={settings}
           onUpdatePhotoAdjustments={handleUpdatePhotoAdjustments}
+            onReanalyze={handleReanalyze}
           onNavigatePhoto={(p) => setSelectedPhoto(p)}
         />
       )}
@@ -697,6 +653,10 @@ export function App() {
           setHistory([])
         }}
       />
+
+      {fallbackRequest && (
+        <GeminiFallbackDialog request={fallbackRequest} onDecision={resolveFallback} />
+      )}
 
       {/* Toast Notification Alert */}
       {toastMessage && (

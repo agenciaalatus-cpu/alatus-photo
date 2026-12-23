@@ -22,7 +22,7 @@ import {
 } from 'lucide-react'
 import { PhotoItem, PhotoAdjustments, SAFE_BOUNDS, DEFAULT_ADJUSTMENTS, AppSettings } from '../types/photo'
 import { ImageEditingService } from '../services/imageEditingService'
-import { GeminiService } from '../services/geminiService'
+import type { AIAnalysisResult } from '../types/photo'
 import { ExportService } from '../services/exportService'
 import { formatSigned } from '../utils/formatters'
 
@@ -32,6 +32,7 @@ interface DetailEditorModalProps {
   isOpen: boolean
   onClose: () => void
   settings: AppSettings
+  onReanalyze: (photo: PhotoItem, adjustments: PhotoAdjustments, feedback: string) => Promise<AIAnalysisResult | null>
   onUpdatePhotoAdjustments: (photoId: string, newAdjustments: PhotoAdjustments, newAnalysis?: any) => void
   onNavigatePhoto?: (photo: PhotoItem) => void
 }
@@ -43,6 +44,7 @@ export const DetailEditorModal: React.FC<DetailEditorModalProps> = ({
   onClose,
   settings,
   onUpdatePhotoAdjustments,
+  onReanalyze,
   onNavigatePhoto
 }) => {
   // Active adjustments from the current photo
@@ -188,17 +190,12 @@ export const DetailEditorModal: React.FC<DetailEditorModalProps> = ({
 
   const handleReanalyze = async (customText?: string) => {
     const textToUse = customText || reanalyzePrompt.trim()
-    if (!textToUse) return
+    if (!textToUse || isReanalyzing) return
     setIsReanalyzing(true)
     setReanalyzeSuccess(false)
     try {
-      const res = await GeminiService.reanalyzePhoto(
-        photo.file,
-        adjustments,
-        textToUse,
-        settings.geminiApiKey,
-        imgElementRef.current || undefined
-      )
+      const res = await onReanalyze(photo, adjustments, textToUse)
+      if (!res) return
       onUpdatePhotoAdjustments(photo.id, res.recommended_edit, res)
       setReanalyzeSuccess(true)
       setReanalyzePrompt('')
@@ -868,6 +865,7 @@ export const DetailEditorModal: React.FC<DetailEditorModalProps> = ({
                         <button
                           key={idx}
                           type="button"
+                          disabled={isReanalyzing}
                           onClick={() => {
                             setReanalyzePrompt(item.text)
                             handleReanalyze(item.text)
@@ -888,7 +886,7 @@ export const DetailEditorModal: React.FC<DetailEditorModalProps> = ({
                     {isReanalyzing ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin text-[#FFC72C]" />
-                        <span>O Gemini está reanalisando...</span>
+                        <span>Verificando e reanalisando...</span>
                       </>
                     ) : (
                       <>
