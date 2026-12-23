@@ -88,8 +88,8 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
   onClearBatch,
   onOpenDuplicateModal
 }) => {
-  // Local active adjustments
-  const [adjustments, setAdjustments] = useState<PhotoAdjustments>({ ...selectedPhoto.userAdjustments })
+  // Active adjustments from the current photo
+  const adjustments = selectedPhoto.userAdjustments
   const [splitPos, setSplitPos] = useState(50) // 0 to 100
   const [isDraggingSplit, setIsDraggingSplit] = useState(false)
   const [zoomLevel, setZoomLevel] = useState(1) // 1, 1.5, 2
@@ -138,17 +138,39 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
     if (hasNext) onSelectPhoto(photos[currentIndex + 1])
   }
 
-  // Synchronize when selected photo changes
+  function renderCanvas(currentAdj: PhotoAdjustments) {
+    if (!canvasRef.current || !imgElementRef.current) return
+    ImageEditingService.renderToCanvas(
+      imgElementRef.current,
+      canvasRef.current,
+      currentAdj,
+      { maxDimension: 1600 }
+    )
+  }
+
+  // Decode only when the source changes; render current adjustments after decoding.
+  const imageUrl = selectedPhoto.originalUrl
+  const latestAdjustments = useRef(adjustments)
   useEffect(() => {
-    setAdjustments({ ...selectedPhoto.userAdjustments })
+    if (!imageUrl) return
+    imgElementRef.current = null
     const img = new Image()
     img.crossOrigin = 'anonymous'
     img.onload = () => {
       imgElementRef.current = img
-      renderCanvas({ ...selectedPhoto.userAdjustments })
+      renderCanvas(latestAdjustments.current)
     }
-    img.src = selectedPhoto.originalUrl
-  }, [selectedPhoto.id])
+    img.src = imageUrl
+    return () => {
+      img.onload = null
+      if (imgElementRef.current === img) imgElementRef.current = null
+    }
+  }, [imageUrl])
+
+  useEffect(() => {
+    latestAdjustments.current = adjustments
+    renderCanvas(adjustments)
+  }, [imageUrl, adjustments])
 
   // Scroll active photo into view in filmstrip
   useEffect(() => {
@@ -195,35 +217,20 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
     }
   }, [currentIndex, hasPrev, hasNext, photos])
 
-  const renderCanvas = (currentAdj: PhotoAdjustments) => {
-    if (!canvasRef.current || !imgElementRef.current) return
-    ImageEditingService.renderToCanvas(
-      imgElementRef.current,
-      canvasRef.current,
-      currentAdj,
-      { maxDimension: 1600 }
-    )
-  }
 
   const handleAdjustmentChange = (key: keyof PhotoAdjustments, value: number) => {
     const updated = { ...adjustments, [key]: value }
-    setAdjustments(updated)
-    renderCanvas(updated)
     onUpdatePhotoAdjustments(selectedPhoto.id, updated)
   }
 
   const handleResetToOriginal = () => {
     const reset = { ...DEFAULT_ADJUSTMENTS }
-    setAdjustments(reset)
-    renderCanvas(reset)
     onUpdatePhotoAdjustments(selectedPhoto.id, reset)
   }
 
   const handleResetToAI = () => {
     if (selectedPhoto.analysis?.recommended_edit) {
       const aiEdits = { ...selectedPhoto.analysis.recommended_edit }
-      setAdjustments(aiEdits)
-      renderCanvas(aiEdits)
       onUpdatePhotoAdjustments(selectedPhoto.id, aiEdits)
     }
   }
@@ -246,8 +253,6 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
         settings.geminiApiKey,
         imgElementRef.current || undefined
       )
-      setAdjustments(res.recommended_edit)
-      renderCanvas(res.recommended_edit)
       onUpdatePhotoAdjustments(selectedPhoto.id, res.recommended_edit, res)
       setReanalyzeSuccess(true)
       setReanalyzePrompt('')

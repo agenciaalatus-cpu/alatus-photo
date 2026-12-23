@@ -26,7 +26,9 @@ export function App() {
   const [settings, setSettings] = useState<AppSettings>(() => StorageService.loadSettings())
   const [history, setHistory] = useState<BatchSession[]>(() => StorageService.loadHistory())
   const [photos, setPhotos] = useState<PhotoItem[]>([])
-  const [selectedPhoto, setSelectedPhoto] = useState<PhotoItem | null>(null)
+  const [selectedPhotoState, setSelectedPhoto] = useState<PhotoItem | null>(null)
+  const selectedPhoto = photos.find((p) => p.id === selectedPhotoState?.id) || null
+  const previewTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
   const [viewMode, setViewMode] = useState<'studio' | 'grid'>('studio')
 
   // Modals state
@@ -85,10 +87,10 @@ export function App() {
       const url = URL.createObjectURL(file)
       // Read image dimensions
       const img = new Image()
-      img.src = url
       await new Promise((resolve) => {
         img.onload = () => resolve(true)
         img.onerror = () => resolve(false)
+        img.src = url
       })
 
       newItems.push({
@@ -153,10 +155,10 @@ export function App() {
     // 1. Load Image Element for analysis & canvas rendering
     const img = new Image()
     img.crossOrigin = 'anonymous'
-    img.src = photo.originalUrl
     await new Promise((resolve) => {
       img.onload = () => resolve(true)
       img.onerror = () => resolve(false)
+      img.src = photo.originalUrl
     })
 
     currentProgress = 15
@@ -455,21 +457,48 @@ export function App() {
     await handleFilesSelected(sampleFiles)
   }
 
-  // Apply current photo's adjustments across all batch photos (Requirement 3)
-  const handleApplyAdjustmentsToBatch = (newAdjustments: PhotoAdjustments) => {
-    setPhotos((prev) =>
-      prev.map((p) => {
+  // Wait for decoding and debounce thumbnails during slider movement.
+  const queuePreview = (photo: PhotoItem, adjustments: PhotoAdjustments) => {
+    const pending = previewTimers.current.get(photo.id)
+    if (pending !== undefined) clearTimeout(pending)
+    const timer = setTimeout(async () => {
+      previewTimers.current.delete(photo.id)
+      try {
         const img = new Image()
-        img.src = p.originalUrl
-        const updatedUrl = ImageEditingService.generatePreviewUrl(img, newAdjustments, 800)
-        return {
-          ...p,
-          userAdjustments: { ...newAdjustments },
-          editedUrl: updatedUrl,
-          lastUpdated: Date.now()
-        }
-      })
-    )
+        img.src = photo.originalUrl
+        await img.decode()
+        // Only the newest adjustment set may publish a thumbnail.
+        const editedUrl = ImageEditingService.generatePreviewUrl(img, adjustments, 800)
+        setPhotos((prev) => prev.map((p) =>
+          p.id === photo.id && p.originalUrl === photo.originalUrl && p.userAdjustments === adjustments
+            ? { ...p, editedUrl }
+            : p
+        ))
+      } catch (err) {
+        console.warn(`Não foi possível atualizar a prévia de ${photo.filename}:`, err)
+      }
+    }, 120)
+    previewTimers.current.set(photo.id, timer)
+  }
+
+  useEffect(() => {
+    const timers = previewTimers.current
+    return () => {
+      timers.forEach(clearTimeout)
+      timers.clear()
+    }
+  }, [])
+
+  // Apply the same adjustments across the batch, leaving originals untouched.
+  const handleApplyAdjustmentsToBatch = (newAdjustments: PhotoAdjustments) => {
+    const applied = { ...newAdjustments }
+    setPhotos((prev) => prev.map((p) => ({
+      ...p,
+      userAdjustments: applied,
+      isOnlyAnalyzed: false,
+      lastUpdated: Date.now()
+    })))
+    photos.forEach((photo) => queuePreview(photo, applied))
   }
 
   // Batch Export to ZIP
@@ -509,36 +538,17 @@ export function App() {
     newAdjustments: PhotoAdjustments,
     newAnalysis?: any
   ) => {
-    setPhotos((prev) =>
-      prev.map((p) => {
-        if (p.id !== photoId) return p
-
-        // Regenerate preview
-        const img = new Image()
-        img.src = p.originalUrl
-        const updatedUrl = ImageEditingService.generatePreviewUrl(img, newAdjustments, 800)
-
-        return {
-          ...p,
-          userAdjustments: newAdjustments,
-          analysis: newAnalysis || p.analysis,
-          editedUrl: updatedUrl,
-          lastUpdated: Date.now()
-        }
-      })
-    )
-
-    if (selectedPhoto && selectedPhoto.id === photoId) {
-      setSelectedPhoto((prev) =>
-        prev
-          ? {
-              ...prev,
-              userAdjustments: newAdjustments,
-              analysis: newAnalysis || prev.analysis
-            }
-          : null
-      )
-    }
+    const photo = photos.find((p) => p.id === photoId)
+    if (!photo) return
+    const applied = { ...newAdjustments }
+    setPhotos((prev) => prev.map((p) => p.id === photoId ? {
+      ...p,
+      userAdjustments: applied,
+      analysis: newAnalysis || p.analysis,
+      isOnlyAnalyzed: false,
+      lastUpdated: Date.now()
+    } : p))
+    queuePreview(photo, applied)
   }
 
   // Restore past batch from history
