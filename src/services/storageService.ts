@@ -115,9 +115,9 @@ export class StorageService {
       }
 
       const updated = [lightweightBatch, ...current.filter((b) => b.id !== batch.id)].slice(0, 15)
-      localStorage.setItem(HISTORY_KEY, JSON.stringify(updated))
+      try {localStorage.setItem(HISTORY_KEY, JSON.stringify(updated))} catch(e){console.warn('Metadados locais indisponíveis:',e)}
     } catch (e) {
-      console.error('Erro ao salvar histórico do lote:', e)
+      throw e
     }
   }
 

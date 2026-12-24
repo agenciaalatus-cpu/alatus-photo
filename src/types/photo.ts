@@ -81,6 +81,8 @@ export interface AIAnalysisResult {
   harmonized?: boolean
 }
 
+export type ReviewMark = 'none' | 'approved' | 'review'
+
 export type ProcessingStatus = 'waiting' | 'analyzing' | 'editing' | 'completed' | 'error'
 
 export interface PhotoItem {
@@ -101,6 +103,8 @@ export interface PhotoItem {
   isOnlyAnalyzed?: boolean
   errorMessage?: string
   lastUpdated?: number
+  reviewMark?: ReviewMark
+  manualEdited?: boolean
 }
 
 export interface BatchSession {

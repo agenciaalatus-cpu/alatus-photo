@@ -34,7 +34,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
             </div>
             <div>
               <h2 className="text-base font-bold text-[var(--text-primary)]">Histórico de Lotes</h2>
-              <p className="text-xs text-[var(--text-secondary)]">Sessões e conjuntos de fotos processados anteriormente</p>
+              <p className="text-xs text-[var(--text-secondary)]">Sessões armazenadas neste navegador</p>
             </div>
           </div>
           <button
@@ -51,7 +51,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
             <div className="text-center py-12 text-[var(--text-muted)] space-y-2">
               <History className="w-10 h-10 mx-auto opacity-30 text-[#00509E]" />
               <p className="text-sm font-semibold text-[var(--text-secondary)]">Nenhum lote salvo ainda</p>
-              <p className="text-xs">Ao processar fotos, seus lotes aparecerão aqui para rápida consulta.</p>
+              <p className="text-xs">Salve uma sessão no menu de ações do lote para continuar depois.</p>
             </div>
           ) : (
             history.map((batch) => (
@@ -82,12 +82,13 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
                   <button
                     onClick={() => {
                       onSelectBatch(batch)
-                      onClose()
                     }}
-                    className="px-3 py-1.5 rounded-lg bg-[var(--bg-elevated)] hover:bg-[#00509E] hover:text-white text-xs font-semibold text-[var(--text-primary)] border border-[var(--border-color)] transition-all flex items-center gap-1.5"
+                    disabled={!batch.photos.length||batch.photos.some(p=>!(p.file instanceof Blob))}
+                    title={batch.photos.some(p=>!(p.file instanceof Blob))?'Originais indisponíveis nesta sessão antiga':'Abrir sessão'}
+                    className="disabled:opacity-40 disabled:cursor-not-allowed px-3 py-1.5 rounded-lg bg-[var(--bg-elevated)] hover:bg-[#00509E] hover:text-white text-xs font-semibold text-[var(--text-primary)] border border-[var(--border-color)] transition-all flex items-center gap-1.5"
                   >
                     <FolderOpen className="w-3.5 h-3.5 text-[#FFC72C]" />
-                    <span>Abrir Lote</span>
+                    <span>{batch.photos.some(p=>!(p.file instanceof Blob))?'Originais indisponíveis':'Abrir lote'}</span>
                   </button>
                 </div>
               </div>

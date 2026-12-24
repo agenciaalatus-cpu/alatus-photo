@@ -12,6 +12,7 @@ import {
   Layers
 } from 'lucide-react'
 import { PhotoItem, AppSettings } from '../types/photo'
+import { isReady } from '../services/workspaceFlow'
 import { ExportProgress, ExportResult, ExportService } from '../services/exportService'
 
 interface ExportModalProps {
@@ -20,7 +21,7 @@ interface ExportModalProps {
   photos: PhotoItem[]
   settings: AppSettings
   onUpdateSettings: (newSettings: Partial<AppSettings>) => void
-  onRetryFailedPhotos?: (failedIds: string[]) => void
+  scopeLabel: string
 }
 
 export const ExportModal: React.FC<ExportModalProps> = ({
@@ -29,7 +30,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   photos,
   settings,
   onUpdateSettings,
-  onRetryFailedPhotos
+  scopeLabel
 }) => {
   const [isExporting, setIsExporting] = useState(false)
   const [progress, setProgress] = useState<ExportProgress | null>(null)
@@ -40,11 +41,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
   if (!isOpen) return null
 
-  const eligiblePhotos = photos.filter((p) => p.status === 'completed')
-  const pendingPhotos = photos.filter((p) => p.status !== 'completed')
+  const eligiblePhotos = photos.filter(isReady)
+  const pendingPhotos = photos.filter(p=>!isReady(p))
 
-  const handleStartExport = async () => {
-    if (eligiblePhotos.length === 0) return
+  const handleStartExport = async (items:PhotoItem[]=eligiblePhotos) => {
+    if (items.length === 0 || isExporting) return
 
     // Save user preferences
     onUpdateSettings({
@@ -61,12 +62,12 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     }
 
     setIsExporting(true)
-    setProgress({ current: 0, total: eligiblePhotos.length, currentFilename: '', percentage: 0 })
+    setProgress({ current: 0, total: items.length, currentFilename: '', percentage: 0 })
     setResult(null)
 
     try {
       const outcome = await ExportService.exportBatchToZip(
-        eligiblePhotos,
+        items,
         runtimeSettings,
         (p) => setProgress(p)
       )
@@ -74,10 +75,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     } catch (err: any) {
       console.error('Falha geral de exportação:', err)
       setResult({
-        total: eligiblePhotos.length,
+        total: items.length,
         successCount: 0,
-        failureCount: eligiblePhotos.length,
-        failedFiles: eligiblePhotos.map((p) => ({
+        failureCount: items.length,
+        failedFiles: items.map((p) => ({
           photoId: p.id,
           filename: p.filename,
           reason: err.message || 'Falha ao compactar pacote ZIP'
@@ -89,6 +90,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   }
 
   const handleResetAndClose = () => {
+    if(isExporting)return
     setProgress(null)
     setResult(null)
     setIsExporting(false)
@@ -97,11 +99,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
   const handleRetryFailed = () => {
     if (!result || result.failedFiles.length === 0) return
-    const failedIds = result.failedFiles.map((f) => f.photoId).filter(Boolean)
-    if (onRetryFailedPhotos && failedIds.length > 0) {
-      onRetryFailedPhotos(failedIds)
-    }
-    handleResetAndClose()
+    const failedIds = new Set(result.failedFiles.map(f=>f.photoId))
+    void handleStartExport(eligiblePhotos.filter(p=>failedIds.has(p.id)))
   }
 
   return (
@@ -120,7 +119,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               <Download className="w-4 h-4 text-[#FFC72C]" />
             </div>
             <div>
-              <h2 className="text-base font-bold text-[var(--text-primary)]">Exportação em Lote (ZIP)</h2>
+              <h2 className="text-base font-bold text-[var(--text-primary)]">Exportação · {scopeLabel} (ZIP)</h2>
               <p className="text-xs text-[var(--text-secondary)]">Gere o arquivo consolidado de alta fidelidade</p>
             </div>
           </div>
@@ -149,7 +148,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                       {eligiblePhotos.length} {eligiblePhotos.length === 1 ? 'foto pronta para exportar' : 'fotos prontas para exportar'}
                     </h3>
                     <p className="text-xs text-[var(--text-secondary)]">
-                      {pendingPhotos.length > 0 ? `${pendingPhotos.length} ainda pendentes de análise` : 'Todas as fotos do lote foram processadas'}
+                      {pendingPhotos.length > 0 ? `${pendingPhotos.length} ainda pendentes de análise` : 'Todas as fotos deste escopo estão prontas'}
                     </p>
                   </div>
                 </div>
@@ -350,7 +349,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
               <button
                 type="button"
-                onClick={handleStartExport}
+                onClick={()=>void handleStartExport()}
                 disabled={isExporting || eligiblePhotos.length === 0}
                 className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#00509E] to-[#1A6DC2] hover:from-[#003F7E] hover:to-[#00509E] text-white text-xs font-bold transition-all shadow-md flex items-center gap-2 disabled:opacity-40"
               >
@@ -368,7 +367,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 Concluir e Fechar
               </button>
 
-              {result.failureCount > 0 && onRetryFailedPhotos && (
+              {result.failureCount > 0 && (
                 <button
                   type="button"
                   onClick={handleRetryFailed}
