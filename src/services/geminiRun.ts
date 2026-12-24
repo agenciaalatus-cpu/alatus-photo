@@ -1,7 +1,8 @@
 import { GeminiRequestError } from './geminiRequest.ts'
 
 export type RunPhase = 'checking' | 'gemini' | 'awaiting' | 'local' | 'stopped'
-export type RunStatus = { phase: RunPhase; reason?: string }
+export type GeminiCheck = {model?:string;latencyMs:number}
+export type RunStatus = { phase: RunPhase; reason?: string; check?:GeminiCheck }
 export type FallbackRequest = { reason: string; stage: 'preflight' | 'analysis' }
 
 /** One instance per batch, retry or individual reanalysis. Consent never persists across runs. */
@@ -20,9 +21,9 @@ export class GeminiRun {
   get signal() { return this.controller.signal }
   get mode() { return this.phase }
 
-  private setPhase(phase: RunPhase, reason?: string) {
+  private setPhase(phase: RunPhase, reason?: string, check?:GeminiCheck) {
     this.phase = phase
-    this.onStatus({ phase, reason })
+    this.onStatus({ phase, reason, ...(check?{check}:{}) })
   }
 
   stop(reason?: string) {
@@ -31,13 +32,13 @@ export class GeminiRun {
     this.setPhase('stopped', reason)
   }
 
-  async preflight(check: (signal: AbortSignal) => Promise<void>): Promise<void> {
+  async preflight(check: (signal: AbortSignal) => Promise<void|GeminiCheck>): Promise<void> {
     this.signal.throwIfAborted()
     this.setPhase('checking')
     try {
-      await check(this.signal)
+      const details=await check(this.signal)
       this.signal.throwIfAborted()
-      this.setPhase('gemini')
+      this.setPhase('gemini',undefined,details||undefined)
     } catch (error) {
       this.signal.throwIfAborted()
       if (!(error instanceof GeminiRequestError)) throw error

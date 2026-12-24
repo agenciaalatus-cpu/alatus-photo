@@ -44,14 +44,18 @@ export function measurePixels(data: ArrayLike<number>): PhotoDiagnostics {
   }
 }
 
-export function measureImage(img: HTMLImageElement): PhotoDiagnostics {
+export function samplePhotoPixels(img: HTMLImageElement, maxDimension=144): Uint8ClampedArray {
   const canvas = document.createElement('canvas')
   const width = img.naturalWidth || img.width, height = img.naturalHeight || img.height
-  const scale = Math.min(1, 144 / Math.max(width, height, 1))
+  const scale = Math.min(1, maxDimension / Math.max(width, height, 1))
   canvas.width = Math.max(1, Math.round(width*scale))
   canvas.height = Math.max(1, Math.round(height*scale))
   const ctx = canvas.getContext('2d', { willReadFrequently: true })
   if (!ctx) throw new Error('Não foi possível medir a imagem.')
   ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
-  return measurePixels(ctx.getImageData(0,0,canvas.width,canvas.height).data)
+  return ctx.getImageData(0,0,canvas.width,canvas.height).data
+}
+
+export function measureImage(img: HTMLImageElement): PhotoDiagnostics {
+  return measurePixels(samplePhotoPixels(img))
 }

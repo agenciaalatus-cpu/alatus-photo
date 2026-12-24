@@ -21,7 +21,7 @@ import { GeminiRun } from './services/geminiRun'
 import type { FallbackRequest, RunStatus } from './services/geminiRun'
 import { GeminiFallbackDialog } from './components/GeminiFallbackDialog'
 import { analyzeImageLocally } from './services/imageAnalysisService'
-import { measureImage } from './services/photoDiagnostics'
+import { samplePhotoPixels, measurePixels } from './services/photoDiagnostics'
 import { calibrateAnalysis } from './services/editorialCalibration'
 import { planBatchHarmony } from './services/batchHarmony'
 import { ImageEditingService } from './services/imageEditingService'
@@ -233,7 +233,8 @@ export function App() {
         updatePhoto(photo.id, { progress, statusMessage: statusMessage() })
       }, 150)
 
-      const diagnostics = measureImage(img)
+      const sample = samplePhotoPixels(img)
+      const diagnostics = measurePixels(sample)
       const rawAnalysis = await run.execute(
         (signal) => GeminiService.analyzePhoto(photo.file, {
           apiKey: settings.geminiApiKey,
@@ -249,7 +250,7 @@ export function App() {
       )
       clearInterval(ticker)
       run.signal.throwIfAborted()
-      const analysis = calibrateAnalysis(rawAnalysis, diagnostics, settings.styleProfile, settings.autoEditStrength)
+      const analysis = calibrateAnalysis(rawAnalysis, diagnostics, settings.styleProfile, settings.autoEditStrength, sample)
 
       updatePhoto(photo.id, {
         analysis, status: 'editing', statusMessage: 'Aplicando correções de balanço e exposição...', progress: 84

@@ -1,160 +1,148 @@
 import JSZip from 'jszip'
 import type { PhotoItem, AppSettings } from '../types/photo.ts'
 import { ImageEditingService } from './imageEditingService.ts'
+import { outputDimensions, safeFilenamePart, type EncodedImageInfo } from './exportIntegrity.ts'
 
 export interface ExportProgress {
   current: number
   total: number
   currentFilename: string
   percentage: number
+  stage?: 'rendering' | 'packaging' | 'done'
 }
-
+export interface VerifiedExportFile extends EncodedImageInfo {
+  photoId:string
+  filename:string
+  originalWidth:number
+  originalHeight:number
+}
 export interface ExportResult {
   total: number
   successCount: number
   failureCount: number
   failedFiles: { filename: string; reason: string; photoId: string }[]
+  verifiedFiles?: VerifiedExportFile[]
+  archiveBytes?: number
+  archiveFilename?: string
 }
+export interface ExportOptions {
+  signal?:AbortSignal
+  part?:number
+  /** Byte budget for encoded files (ZIP overhead not included). */
+  maxEncodedBytes?:number
+}
+export const MAX_ZIP_ENCODED_BYTES=256*1024*1024
 
 export class ExportService {
-  /**
-   * Helper to load an image element from an Object URL
-   */
   private static async loadImage(url: string): Promise<HTMLImageElement> {
     return new Promise((resolve, reject) => {
       const img = new Image()
       img.crossOrigin = 'anonymous'
       img.onload = () => resolve(img)
-      img.onerror = () => reject(new Error('Falha ao carregar imagem para exportação'))
+      img.onerror = () => reject(new Error('Falha ao carregar a imagem original para exportação'))
       img.src = url
     })
   }
 
-  /**
-   * Generates formatted output filename based on original and user suffix setting
-   */
   public static getExportFilename(originalName: string, suffix: string, format: string): string {
-    const lastDot = originalName.lastIndexOf('.')
-    const base = lastDot > 0 ? originalName.substring(0, lastDot) : originalName
-    let ext = 'jpg'
-    if (format === 'image/png') ext = 'png'
-    else if (format === 'image/webp') ext = 'webp'
-
-    const cleanSuffix = suffix ? suffix.trim() : ''
-    return `${base}${cleanSuffix}.${ext}`
+    // Original basename only; never allow directory traversal via name or suffix.
+    const basename=originalName.split(/[/\\]/).pop()||'foto'
+    const lastDot=basename.lastIndexOf('.')
+    const raw=lastDot>0?basename.substring(0,lastDot):basename
+    let stem=(safeFilenamePart(raw)||'foto')+safeFilenamePart(suffix)
+    stem=stem.slice(0,160).replace(/[. ]+$/g,'')||'foto'
+    if(/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(stem))stem='_'+stem
+    const ext=format==='image/png'?'png':format==='image/webp'?'webp':'jpg'
+    return stem+'.'+ext
   }
 
-  /**
-   * Exports a single photo and triggers browser download
-   */
-  public static async exportSinglePhoto(
-    photo: PhotoItem,
-    settings: AppSettings
-  ): Promise<void> {
-    const img = await this.loadImage(photo.originalUrl)
-    const quality = settings.exportQuality / 100
-    const blob = await ImageEditingService.exportProcessedImage(
-      img,
-      photo.userAdjustments,
-      settings.exportFormat,
-      quality
-    )
-
-    const filename = this.getExportFilename(photo.filename, settings.exportSuffix, settings.exportFormat)
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = filename
+  private static download(blob:Blob,filename:string,delay=10000) {
+    const url=URL.createObjectURL(blob)
+    const link=document.createElement('a')
+    link.href=url;link.download=filename
     document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
-    setTimeout(() => URL.revokeObjectURL(url), 5000)
+    try{link.click()}finally{
+      document.body.removeChild(link)
+      setTimeout(()=>URL.revokeObjectURL(url),delay)
+    }
   }
 
-  /**
-   * Exports an entire batch into a ZIP archive with progress reporting and detailed outcome metrics
-   */
+  public static async exportSinglePhoto(photo: PhotoItem, settings: AppSettings): Promise<void> {
+    const img = await this.loadImage(photo.originalUrl)
+    try {
+      const blob = await ImageEditingService.exportProcessedImage(img,photo.userAdjustments,settings.exportFormat,settings.exportQuality/100)
+      this.download(blob,this.getExportFilename(photo.filename,settings.exportSuffix,settings.exportFormat),5000)
+    }finally{img.src=''}
+  }
+
+  /** One verified ZIP at a time; no unnecessary reanalysis or changes to originals. */
   public static async exportBatchToZip(
     photos: PhotoItem[],
     settings: AppSettings,
-    onProgress?: (p: ExportProgress) => void
+    onProgress?: (p: ExportProgress) => void,
+    options:ExportOptions={}
   ): Promise<ExportResult> {
-    const result: ExportResult = {
-      total: photos?.length || 0,
-      successCount: 0,
-      failureCount: 0,
-      failedFiles: []
+    const result: ExportResult = {total:photos?.length||0,successCount:0,failureCount:0,failedFiles:[],verifiedFiles:[]}
+    if (!photos?.length) return result
+    const {signal,part}=options
+    const budget=options.maxEncodedBytes??MAX_ZIP_ENCODED_BYTES
+    const zip=new JSZip(),folder=zip.folder('fotos_editadas_ai')||zip
+    const total=photos.length,usedNames=new Set<string>()
+    const fail=(photo:PhotoItem,reason:string)=>{
+      result.failureCount++
+      result.failedFiles.push({photoId:photo.id,filename:photo.filename,reason})
     }
-
-    if (!photos || photos.length === 0) return result
-
-    const zip = new JSZip()
-    const folder = zip.folder('fotos_editadas_ai') || zip
-    const total = photos.length
-    const usedNames = new Set<string>()
-    const quality = settings.exportQuality / 100
-
-    for (let i = 0; i < total; i++) {
-      const photo = photos[i]
-      if (onProgress) {
-        onProgress({
-          current: i + 1,
-          total,
-          currentFilename: photo.filename,
-          percentage: Math.round(((i + 1) / total) * 100)
-        })
-      }
-
-      try {
-        const img = await this.loadImage(photo.originalUrl)
-        // Analysis-only photos already have neutral adjustments; manual changes remain valid.
-        const blob = await ImageEditingService.exportProcessedImage(
-          img,
-          photo.userAdjustments,
-          settings.exportFormat,
-          quality
-        )
-
-        const desiredName = this.getExportFilename(photo.filename, settings.exportSuffix, settings.exportFormat)
-        const dot = desiredName.lastIndexOf('.')
-        let exportName = desiredName
-        let copy = 2
-        while (usedNames.has(exportName.toLowerCase())) {
-          exportName = `${desiredName.slice(0, dot)}_${copy++}${desiredName.slice(dot)}`
+    let bytes=0
+    for(let i=0;i<total;i++){
+      signal?.throwIfAborted()
+      const photo=photos[i]
+      const progress=(fraction:number)=>onProgress?.({current:i+1,total,currentFilename:photo.filename,percentage:Math.round((i+Math.max(0,Math.min(1,fraction)))/total*90),stage:'rendering'})
+      progress(0)
+      let img:HTMLImageElement|undefined
+      try{
+        img=await this.loadImage(photo.originalUrl)
+        signal?.throwIfAborted()
+        const originalWidth=img.naturalWidth||img.width,originalHeight=img.naturalHeight||img.height
+        const blob=await ImageEditingService.exportProcessedImage(img,photo.userAdjustments,settings.exportFormat,settings.exportQuality/100,{signal,onProgress:progress})
+        signal?.throwIfAborted()
+        // Bound peak ZIP memory. Oversized photos can still be exported individually.
+        if(blob.size>budget)throw new Error('Foto maior que o limite de segurança do ZIP. Exporte-a individualmente.')
+        if(bytes+blob.size>budget){
+          fail(photo,'Limite de segurança do pacote atingido. Exporte os itens restantes em outro ZIP.')
+          for(const rest of photos.slice(i+1))fail(rest,'Não incluída: limite de segurança do pacote atingido. Exporte em outro ZIP.')
+          break
         }
-        usedNames.add(exportName.toLowerCase())
-        folder.file(exportName, await blob.arrayBuffer())
+        const desired=this.getExportFilename(photo.filename,settings.exportSuffix,settings.exportFormat)
+        const dot=desired.lastIndexOf('.')
+        let name=desired,copy=2
+        while(usedNames.has(name.toLowerCase()))name=`${desired.slice(0,dot)}_${copy++}${desired.slice(dot)}`
+        const data=await blob.arrayBuffer()
+        signal?.throwIfAborted()
+        folder.file(name,data)
+        usedNames.add(name.toLowerCase());bytes+=blob.size
+        const dimensions=outputDimensions(originalWidth,originalHeight,photo.userAdjustments.rotation)
+        result.verifiedFiles!.push({photoId:photo.id,filename:name,...dimensions,format:settings.exportFormat,bytes:blob.size,originalWidth,originalHeight})
         result.successCount++
-      } catch (err: any) {
-        console.error(`Erro ao exportar foto ${photo.filename}:`, err)
-        result.failureCount++
-        result.failedFiles.push({
-          photoId: photo.id,
-          filename: photo.filename,
-          reason: err.message || 'Falha ao renderizar ou compactar imagem'
-        })
+      }catch(error){
+        signal?.throwIfAborted()
+        fail(photo,error instanceof Error?error.message:'Falha na geração ou verificação da imagem')
+      }finally{
+        if(img)img.src=''
       }
-      // Let the browser repaint the progress between large image renders.
-      await new Promise<void>((resolve) => setTimeout(resolve, 0))
+      await new Promise<void>(resolve=>setTimeout(resolve,0))
     }
-
-    if (result.successCount > 0) {
-      const zipContent = await zip.generateAsync({
-        type: 'blob',
-        compression: 'STORE'
+    signal?.throwIfAborted()
+    if(result.successCount){
+      onProgress?.({current:total,total,currentFilename:'Preparando ZIP…',percentage:90,stage:'packaging'})
+      const blob=await zip.generateAsync({type:'blob',compression:'STORE'},m=>{
+        onProgress?.({current:total,total,currentFilename:'Gerando ZIP…',percentage:90+Math.round(m.percent*.09),stage:'packaging'})
       })
-
-      const zipName = `lote_ai_batch_${new Date().toISOString().slice(0, 10)}.zip`
-      const url = URL.createObjectURL(zipContent)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = zipName
-      document.body.appendChild(link)
-      link.click()
-      document.body.removeChild(link)
-      setTimeout(() => URL.revokeObjectURL(url), 10000)
+      signal?.throwIfAborted()
+      const filename=`lote_alatus_${new Date().toISOString().slice(0,10)}${part?`_parte_${String(part).padStart(2,'0')}`:''}.zip`
+      this.download(blob,filename)
+      result.archiveBytes=blob.size;result.archiveFilename=filename
     }
-
+    onProgress?.({current:total,total,currentFilename:'Concluído',percentage:100,stage:'done'})
     return result
   }
 }

@@ -18,7 +18,7 @@ export async function generateWithFallback(ai, requestConfig) {
         ...requestConfig,
         model
       })
-      return response
+      return { text: response.text, model }
     } catch (err) {
       lastErr = err
       const safeError = sanitizeInternalError(err)

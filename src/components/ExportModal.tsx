@@ -1,386 +1,96 @@
-import React, { useState } from 'react'
-import { 
-  X, 
-  Download, 
-  CheckCircle2, 
-  AlertCircle, 
-  Loader2, 
-  RotateCw, 
-  FileArchive, 
-  SlidersHorizontal,
-  FolderDown,
-  Layers
-} from 'lucide-react'
-import { PhotoItem, AppSettings } from '../types/photo'
+import { useRef, useState } from 'react'
+import { X, Download, CheckCircle2, AlertCircle, Loader2, RotateCw } from 'lucide-react'
+import type { PhotoItem, AppSettings } from '../types/photo'
 import { isReady } from '../services/workspaceFlow'
-import { ExportProgress, ExportResult, ExportService } from '../services/exportService'
+import { ExportService, type ExportProgress, type ExportResult } from '../services/exportService'
 
 interface ExportModalProps {
-  isOpen: boolean
-  onClose: () => void
-  photos: PhotoItem[]
-  settings: AppSettings
-  onUpdateSettings: (newSettings: Partial<AppSettings>) => void
-  scopeLabel: string
+  isOpen:boolean; onClose:()=>void; photos:PhotoItem[]; settings:AppSettings
+  onUpdateSettings:(newSettings:Partial<AppSettings>)=>void; scopeLabel:string
 }
+const button='px-3 py-2.5 rounded-lg text-xs font-semibold border border-[var(--border-color)] hover:bg-[var(--bg-elevated)] disabled:opacity-40'
+const primary='px-4 py-2.5 rounded-lg bg-[#00509E] hover:bg-[#1A6DC2] text-white text-xs font-bold flex items-center gap-2 disabled:opacity-40'
+const field='w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-app)] px-3 py-2.5 text-sm'
+const mb=(n:number)=> (n/1024/1024).toLocaleString('pt-BR',{maximumFractionDigits:2})+' MiB'
 
-export const ExportModal: React.FC<ExportModalProps> = ({
-  isOpen,
-  onClose,
-  photos,
-  settings,
-  onUpdateSettings,
-  scopeLabel
-}) => {
-  const [isExporting, setIsExporting] = useState(false)
-  const [progress, setProgress] = useState<ExportProgress | null>(null)
-  const [result, setResult] = useState<ExportResult | null>(null)
-  const [selectedFormat, setSelectedFormat] = useState(settings.exportFormat || 'image/jpeg')
-  const [selectedQuality, setSelectedQuality] = useState(settings.exportQuality || 90)
-  const [selectedSuffix, setSelectedSuffix] = useState(settings.exportSuffix || '_AI')
-
-  if (!isOpen) return null
-
-  const eligiblePhotos = photos.filter(isReady)
-  const pendingPhotos = photos.filter(p=>!isReady(p))
-
-  const handleStartExport = async (items:PhotoItem[]=eligiblePhotos) => {
-    if (items.length === 0 || isExporting) return
-
-    // Save user preferences
-    onUpdateSettings({
-      exportFormat: selectedFormat,
-      exportQuality: selectedQuality,
-      exportSuffix: selectedSuffix
-    })
-
-    const runtimeSettings: AppSettings = {
-      ...settings,
-      exportFormat: selectedFormat,
-      exportQuality: selectedQuality,
-      exportSuffix: selectedSuffix
-    }
-
-    setIsExporting(true)
-    setProgress({ current: 0, total: items.length, currentFilename: '', percentage: 0 })
-    setResult(null)
-
-    try {
-      const outcome = await ExportService.exportBatchToZip(
-        items,
-        runtimeSettings,
-        (p) => setProgress(p)
-      )
-      setResult(outcome)
-    } catch (err: any) {
-      console.error('Falha geral de exportação:', err)
-      setResult({
-        total: items.length,
-        successCount: 0,
-        failureCount: items.length,
-        failedFiles: items.map((p) => ({
-          photoId: p.id,
-          filename: p.filename,
-          reason: err.message || 'Falha ao compactar pacote ZIP'
-        }))
-      })
-    } finally {
-      setIsExporting(false)
-    }
+export function ExportModal({isOpen,onClose,photos,settings,onUpdateSettings,scopeLabel}:ExportModalProps){
+  const eligible=photos.filter(isReady)
+  const [format,setFormat]=useState(settings.exportFormat||'image/jpeg')
+  const [quality,setQuality]=useState(settings.exportQuality||90)
+  const [suffix,setSuffix]=useState(settings.exportSuffix??'_AI')
+  const [packageSize,setPackageSize]=useState(eligible.length>50?25:0)
+  const [attempted,setAttempted]=useState(new Set<string>())
+  const [exported,setExported]=useState(new Set<string>())
+  const [sequence,setSequence]=useState(0)
+  const [progress,setProgress]=useState<ExportProgress|null>(null)
+  const [result,setResult]=useState<ExportResult|null>(null)
+  const [working,setWorking]=useState(false)
+  const [cancelled,setCancelled]=useState(false)
+  const [cancelling,setCancelling]=useState(false)
+  const controller=useRef<AbortController|null>(null)
+  if(!isOpen)return null
+  const waiting=eligible.filter(p=>!attempted.has(p.id))
+  const failed=eligible.filter(p=>attempted.has(p.id)&&!exported.has(p.id))
+  const portion=(items:PhotoItem[])=>items.slice(0,packageSize||items.length)
+  async function start(items:PhotoItem[]){
+    if(!items.length||controller.current)return
+    const abort=new AbortController()
+    controller.current=abort
+    setWorking(true);setCancelled(false);setCancelling(false);setResult(null)
+    setProgress({current:0,total:items.length,currentFilename:'',percentage:0})
+    const options={exportFormat:format,exportQuality:quality,exportSuffix:suffix}
+    let outcome:ExportResult
+    try{
+      onUpdateSettings(options)
+      outcome=await ExportService.exportBatchToZip(items,{...settings,...options},setProgress,{signal:abort.signal,part:sequence+1})
+    }catch(error){
+      if(abort.signal.aborted){setCancelled(true);return}
+      outcome={total:items.length,successCount:0,failureCount:items.length,failedFiles:items.map(p=>({photoId:p.id,filename:p.filename,reason:error instanceof Error?error.message:'Falha ao gerar ZIP'}))}
+    }finally{controller.current=null;setWorking(false);setCancelling(false)}
+    setResult(outcome)
+    setSequence(n=>n+1)
+    setAttempted(prev=>new Set([...prev,...items.map(p=>p.id)]))
+    setExported(prev=>new Set([...prev,...(outcome.verifiedFiles??[]).map(f=>f.photoId)]))
   }
-
-  const handleResetAndClose = () => {
-    if(isExporting)return
-    setProgress(null)
-    setResult(null)
-    setIsExporting(false)
-    onClose()
-  }
-
-  const handleRetryFailed = () => {
-    if (!result || result.failedFiles.length === 0) return
-    const failedIds = new Set(result.failedFiles.map(f=>f.photoId))
-    void handleStartExport(eligiblePhotos.filter(p=>failedIds.has(p.id)))
-  }
-
-  return (
-    <div 
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fade-in"
-      onClick={handleResetAndClose}
-    >
-      <div 
-        className="w-full max-w-xl bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-[var(--border-color)] bg-[var(--bg-subtle)]">
-          <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-xl bg-[#00509E]/20 text-[#00509E] border border-[#00509E]/30">
-              <Download className="w-4 h-4 text-[#FFC72C]" />
-            </div>
-            <div>
-              <h2 className="text-base font-bold text-[var(--text-primary)]">Exportação · {scopeLabel} (ZIP)</h2>
-              <p className="text-xs text-[var(--text-secondary)]">Gere o arquivo consolidado de alta fidelidade</p>
-            </div>
-          </div>
-          <button
-            onClick={handleResetAndClose}
-            disabled={isExporting}
-            className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors disabled:opacity-40"
-          >
-            <X className="w-5 h-5" />
-          </button>
+  return <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm" onClick={()=>{if(!working)onClose()}}>
+    <section role="dialog" aria-modal="true" aria-label="Exportação de fotos" className="w-full max-w-xl bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-2xl shadow-2xl flex flex-col max-h-[92vh] overflow-hidden" onClick={e=>e.stopPropagation()}>
+      <header className="flex items-center justify-between px-5 py-4 border-b border-[var(--border-color)]">
+        <div><h2 className="font-bold text-base">Exportar · {scopeLabel}</h2><p className="text-xs text-[var(--text-secondary)]">Resolução original, verificação do arquivo e ZIP</p></div>
+        <button aria-label="Fechar exportação" className={button} disabled={working} onClick={onClose}><X size={18}/></button>
+      </header>
+      <div className="overflow-y-auto p-5 space-y-4">
+        <div className="grid grid-cols-3 gap-2 text-center">
+          {[[exported.size,'Incluídas em ZIP'],[waiting.length,'A exportar'],[failed.length,'Com falhas']].map(([n,label])=><div key={label} className="rounded-xl bg-[var(--bg-elevated)] p-3 border border-[var(--border-color)]"><div className="text-xl font-bold tabular-nums">{n}</div><div className="text-[10px] text-[var(--text-secondary)]">{label}</div></div>)}
         </div>
-
-        {/* Content Body */}
-        <div className="p-6 overflow-y-auto space-y-5 flex-1">
-          {/* STATE 1: CONFIGURATION */}
-          {!isExporting && !result && (
-            <div className="space-y-5">
-              {/* Scope Card */}
-              <div className="p-4 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-color)] flex items-center justify-between">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-[#00509E]/20 border border-[#00509E]/30 flex items-center justify-center text-[#1A6DC2]">
-                    <Layers className="w-5 h-5 text-[#FFC72C]" />
-                  </div>
-                  <div>
-                    <h3 className="text-sm font-bold text-[var(--text-primary)]">
-                      {eligiblePhotos.length} {eligiblePhotos.length === 1 ? 'foto pronta para exportar' : 'fotos prontas para exportar'}
-                    </h3>
-                    <p className="text-xs text-[var(--text-secondary)]">
-                      {pendingPhotos.length > 0 ? `${pendingPhotos.length} ainda pendentes de análise` : 'Todas as fotos deste escopo estão prontas'}
-                    </p>
-                  </div>
-                </div>
-                <span className="text-xs font-mono font-bold px-2.5 py-1 rounded-lg bg-[var(--bg-subtle)] text-[#FFC72C] border border-[var(--border-color)]">
-                  ZIP Final
-                </span>
-              </div>
-
-              {/* Format Options */}
-              <div className="space-y-2">
-                <label className="text-xs font-bold text-[var(--text-primary)] uppercase tracking-wider">
-                  Formato da Imagem
-                </label>
-                <div className="grid grid-cols-3 gap-2.5">
-                  {[
-                    { id: 'image/jpeg', name: 'JPEG', desc: 'Compatibilidade universal e alta compactação' },
-                    { id: 'image/png', name: 'PNG', desc: 'Sem perdas, máxima nitidez gráfica' },
-                    { id: 'image/webp', name: 'WEBP', desc: 'Padrão web ultra-eficiente' }
-                  ].map((fmt) => (
-                    <button
-                      key={fmt.id}
-                      type="button"
-                      onClick={() => setSelectedFormat(fmt.id as any)}
-                      className={`p-3 rounded-xl border text-left transition-all ${
-                        selectedFormat === fmt.id
-                          ? 'border-[#00509E] bg-[#00509E]/15 text-[var(--text-primary)] shadow-sm'
-                          : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                      }`}
-                    >
-                      <span className="text-xs font-bold block text-[var(--text-primary)]">{fmt.name}</span>
-                      <span className="text-[10px] text-[var(--text-muted)] line-clamp-2 mt-0.5">{fmt.desc}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Quality Options */}
-              <div className="space-y-2">
-                <label className="text-xs font-bold text-[var(--text-primary)] uppercase tracking-wider">
-                  Qualidade da Compressão
-                </label>
-                <div className="grid grid-cols-3 gap-2.5">
-                  {[
-                    { val: 100, label: '100% (Máxima)', desc: 'Arquivo bruto, qualidade original' },
-                    { val: 90, label: '90% (Recomendada)', desc: 'Equilíbrio visual imperceptível' },
-                    { val: 80, label: '80% (Compacta)', desc: 'Ideal para envio rápido e redes' }
-                  ].map((q) => (
-                    <button
-                      key={q.val}
-                      type="button"
-                      onClick={() => setSelectedQuality(q.val as any)}
-                      className={`p-3 rounded-xl border text-left transition-all ${
-                        selectedQuality === q.val
-                          ? 'border-[#00509E] bg-[#00509E]/15 text-[var(--text-primary)] shadow-sm'
-                          : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                      }`}
-                    >
-                      <span className="text-xs font-bold block text-[var(--text-primary)]">{q.label}</span>
-                      <span className="text-[10px] text-[var(--text-muted)] mt-0.5 block">{q.desc}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Filename Suffix */}
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-[var(--text-primary)] uppercase tracking-wider">
-                  Sufixo no nome do arquivo
-                </label>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={selectedSuffix}
-                    onChange={(e) => setSelectedSuffix(e.target.value)}
-                    placeholder="Ex: _AI ou _editada"
-                    className="flex-1 bg-[var(--bg-app)] border border-[var(--border-color)] rounded-xl px-3.5 py-2 text-xs text-[var(--text-primary)] focus:outline-none focus:border-[#00509E] font-mono"
-                  />
-                  <span className="text-xs font-mono text-[var(--text-muted)] bg-[var(--bg-elevated)] px-3 py-2 rounded-xl border border-[var(--border-color)]">
-                    foto{selectedSuffix || ''}.{selectedFormat === 'image/png' ? 'png' : selectedFormat === 'image/webp' ? 'webp' : 'jpg'}
-                  </span>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* STATE 2: EXPORT IN PROGRESS */}
-          {isExporting && progress && (
-            <div className="py-6 space-y-4 text-center animate-fade-in">
-              <div className="w-16 h-16 mx-auto rounded-2xl bg-[#00509E]/20 border border-[#00509E]/30 flex items-center justify-center text-[#FFC72C] shadow-lg">
-                <Loader2 className="w-8 h-8 animate-spin text-[#FFC72C]" />
-              </div>
-
-              <div className="space-y-1">
-                <h3 className="text-sm font-bold text-[var(--text-primary)]">
-                  Exportando e Compactando Lote...
-                </h3>
-                <p className="text-xs text-[var(--text-secondary)] truncate max-w-sm mx-auto font-mono">
-                  {progress.currentFilename || 'Preparando renderização...'}
-                </p>
-              </div>
-
-              {/* Visual Progress Bar */}
-              <div className="max-w-md mx-auto space-y-1.5">
-                <div className="w-full h-2.5 bg-[var(--bg-elevated)] rounded-full overflow-hidden p-0.5 border border-[var(--border-color)]">
-                  <div
-                    className="h-full bg-gradient-to-r from-[#00509E] via-[#1A6DC2] to-[#FFC72C] rounded-full transition-all duration-150"
-                    style={{ width: `${progress.percentage}%` }}
-                  />
-                </div>
-                <div className="flex justify-between text-[11px] font-mono text-[var(--text-muted)]">
-                  <span>{progress.current} de {progress.total} imagens</span>
-                  <span className="text-[#FFC72C] font-bold">{progress.percentage}%</span>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* STATE 3: POST-EXPORT SUMMARY REPORT (Requirement 6) */}
-          {result && (
-            <div className="space-y-4 animate-fade-in">
-              {/* Summary Cards */}
-              <div className="grid grid-cols-3 gap-2.5 text-center">
-                <div className="p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-color)]">
-                  <span className="text-[10px] text-[var(--text-muted)] uppercase font-bold block">Total Processadas</span>
-                  <span className="text-xl font-black text-[var(--text-primary)] font-mono mt-0.5 block">
-                    {result.total}
-                  </span>
-                </div>
-
-                <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30">
-                  <span className="text-[10px] text-emerald-400 uppercase font-bold block">Sucesso</span>
-                  <span className="text-xl font-black text-emerald-400 font-mono mt-0.5 block flex items-center justify-center gap-1">
-                    <CheckCircle2 className="w-4 h-4" />
-                    {result.successCount}
-                  </span>
-                </div>
-
-                <div className={`p-3.5 rounded-xl border ${result.failureCount > 0 ? 'bg-rose-500/10 border-rose-500/30 text-rose-400' : 'bg-[var(--bg-elevated)] border-[var(--border-color)] text-[var(--text-muted)]'}`}>
-                  <span className="text-[10px] uppercase font-bold block">Falhas</span>
-                  <span className="text-xl font-black font-mono mt-0.5 block flex items-center justify-center gap-1">
-                    {result.failureCount > 0 && <AlertCircle className="w-4 h-4" />}
-                    {result.failureCount}
-                  </span>
-                </div>
-              </div>
-
-              {/* Success Message Banner */}
-              {result.successCount > 0 && (
-                <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex items-center gap-2.5 text-xs text-emerald-300">
-                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
-                  <span>
-                    O arquivo ZIP com {result.successCount} fotos editadas foi gerado e baixado automaticamente pelo navegador.
-                  </span>
-                </div>
-              )}
-
-              {/* Failures Details Table (if any) */}
-              {result.failureCount > 0 && (
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-bold text-rose-400 flex items-center gap-1">
-                      <AlertCircle className="w-3.5 h-3.5" />
-                      Arquivos com Problemas ({result.failureCount})
-                    </span>
-                    <span className="text-[11px] text-[var(--text-muted)]">Revise e tente novamente</span>
-                  </div>
-
-                  <div className="p-2 rounded-xl bg-[var(--bg-app)] border border-rose-500/30 max-h-48 overflow-y-auto space-y-1.5 text-xs">
-                    {result.failedFiles.map((f, idx) => (
-                      <div key={idx} className="p-2 rounded-lg bg-[var(--bg-elevated)] flex items-center justify-between gap-2">
-                        <span className="font-semibold text-[var(--text-primary)] truncate max-w-[240px]">
-                          {f.filename}
-                        </span>
-                        <span className="text-[10px] text-rose-400 font-mono truncate">
-                          {f.reason}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* Modal Actions Footer */}
-        <div className="px-6 py-4 border-t border-[var(--border-color)] bg-[var(--bg-subtle)] flex items-center justify-between">
-          {!result ? (
-            <>
-              <button
-                type="button"
-                onClick={handleResetAndClose}
-                disabled={isExporting}
-                className="px-4 py-2 rounded-xl text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40"
-              >
-                Cancelar
-              </button>
-
-              <button
-                type="button"
-                onClick={()=>void handleStartExport()}
-                disabled={isExporting || eligiblePhotos.length === 0}
-                className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#00509E] to-[#1A6DC2] hover:from-[#003F7E] hover:to-[#00509E] text-white text-xs font-bold transition-all shadow-md flex items-center gap-2 disabled:opacity-40"
-              >
-                <Download className="w-4 h-4 text-[#FFC72C]" />
-                <span>Exportar {eligiblePhotos.length} {eligiblePhotos.length === 1 ? 'Foto' : 'Fotos'} (ZIP)</span>
-              </button>
-            </>
-          ) : (
-            <>
-              <button
-                type="button"
-                onClick={handleResetAndClose}
-                className="px-4 py-2 rounded-xl text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              >
-                Concluir e Fechar
-              </button>
-
-              {result.failureCount > 0 && (
-                <button
-                  type="button"
-                  onClick={handleRetryFailed}
-                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition-all flex items-center gap-1.5 shadow-sm"
-                >
-                  <RotateCw className="w-3.5 h-3.5" />
-                  <span>Tentar Novamente Itens com Falha</span>
-                </button>
-              )}
-            </>
-          )}
-        </div>
+        {photos.length>eligible.length&&<p className="text-xs text-[var(--text-secondary)]">{photos.length-eligible.length} fotos ainda não estão prontas e não serão incluídas.</p>}
+        {working&&progress?<div className="py-5 space-y-3" role="status">
+          <div className="flex items-center gap-2 font-semibold text-sm"><Loader2 className="animate-spin text-[#FFC72C]" size={18}/>{cancelling?'Cancelando…':progress.stage==='packaging'?'Gerando arquivo ZIP…':'Renderizando em resolução original…'}</div>
+          <p className="truncate text-xs text-[var(--text-secondary)]">{progress.currentFilename}</p>
+          <div className="h-2 rounded-full bg-[var(--bg-elevated)] overflow-hidden"><div className="h-full bg-amber-400 transition-all" style={{width:progress.percentage+'%'}}/></div>
+          <p className="text-xs tabular-nums text-[var(--text-secondary)]">{progress.current}/{progress.total} · {progress.percentage}%</p>
+        </div>:<>
+          {cancelled&&<p className="text-xs border border-amber-500/30 rounded-lg p-3 text-amber-400">Parte cancelada antes de solicitar o download. Você pode tentar novamente; as partes anteriores não mudam.</p>}
+          {result&&<div className="space-y-2">
+            {result.successCount>0&&<p className="flex gap-2 items-start text-xs border border-emerald-500/30 bg-emerald-500/10 text-emerald-400 rounded-lg p-3"><CheckCircle2 size={18} className="shrink-0"/><span>{result.successCount} arquivos com formato e dimensões verificados. Download de <b>{result.archiveFilename}</b> solicitado ({mb(result.archiveBytes??0)}). Confira a pasta de downloads.</span></p>}
+            {!!result.verifiedFiles?.length&&<details className="text-xs border border-[var(--border-color)] rounded-lg p-3"><summary className="cursor-pointer font-semibold">Detalhes dos arquivos verificados</summary><div className="max-h-40 overflow-auto mt-2 divide-y divide-[var(--border-color)]">{result.verifiedFiles.map(f=><div key={f.photoId} className="py-2 flex justify-between gap-2"><span className="truncate" title={f.filename}>{f.filename}</span><span className="shrink-0 text-[var(--text-secondary)]">{f.width} × {f.height} · {mb(f.bytes)}</span></div>)}</div></details>}
+            {result.failureCount>0&&<div className="text-xs rounded-lg border border-rose-500/30 p-3 space-y-2"><p className="flex items-center gap-2 font-bold text-rose-400"><AlertCircle size={16}/>{result.failureCount} não incluídas nesta parte</p><div className="max-h-36 overflow-auto space-y-2">{result.failedFiles.map(f=><div key={f.photoId}><b>{f.filename}</b><p className="text-[var(--text-secondary)]">{f.reason}</p></div>)}</div></div>}
+          </div>}
+          {(waiting.length>0||failed.length>0)&&<div className="grid grid-cols-2 gap-3">
+            <label className="text-xs font-semibold space-y-1">Formato<select className={field} value={format} disabled={exported.size>0} onChange={e=>setFormat(e.target.value as AppSettings['exportFormat'])}><option value="image/jpeg">JPEG</option><option value="image/png">PNG</option><option value="image/webp">WebP</option></select></label>
+            <label className="text-xs font-semibold space-y-1">Qualidade<select className={field} value={quality} disabled={format==='image/png'||exported.size>0} onChange={e=>setQuality(Number(e.target.value) as AppSettings['exportQuality'])}><option value={80}>80% · leve</option><option value={90}>90% · alta</option><option value={100}>100% · máxima</option></select></label>
+            <label className="text-xs font-semibold space-y-1">Sufixo<input className={field} value={suffix} maxLength={60} disabled={exported.size>0} onChange={e=>setSuffix(e.target.value)} /></label>
+            <label className="text-xs font-semibold space-y-1">Fotos por parte<select className={field} value={packageSize} onChange={e=>setPackageSize(Number(e.target.value))}><option value={0}>Todas (até limite)</option><option value={10}>10 por ZIP</option><option value={25}>25 por ZIP</option><option value={50}>50 por ZIP</option></select></label>
+          </div>}
+          <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">A exportação não altera seus originais. Rotação pode mudar as dimensões. JPEG/WebP usam compressão com perdas; PNG preserva os pixels renderizados. Os arquivos são renderizados pelo navegador, sem preservar EXIF/ICC originais. Cada ZIP limita os arquivos a 256 MiB para proteger a memória.</p>
+        </>}
       </div>
-    </div>
-  )
+      <footer className="flex flex-wrap items-center justify-end gap-2 p-4 border-t border-[var(--border-color)]">
+        {working?<button className={button} disabled={cancelling} onClick={()=>{setCancelling(true);controller.current?.abort()}}>{cancelling?'Cancelando…':'Cancelar esta parte'}</button>:<>
+          <button className={button} onClick={onClose}>{waiting.length||failed.length?'Fechar':'Concluir'}</button>
+          {!!failed.length&&<button className={button+' flex items-center gap-2'} onClick={()=>void start(portion(failed))}><RotateCw size={14}/> Tentar {portion(failed).length} novamente</button>}
+          {!!waiting.length&&<button className={primary} onClick={()=>void start(portion(waiting))}><Download size={16}/>{sequence?'Exportar próxima parte':'Exportar ZIP'} ({portion(waiting).length})</button>}
+        </>}
+      </footer>
+    </section>
+  </div>
 }

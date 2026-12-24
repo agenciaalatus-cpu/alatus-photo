@@ -82,7 +82,7 @@ export default async function handler(req, res) {
       else throw new Error('Falha ao decodificar JSON de reanálise')
     }
 
-    return res.status(200).json({ success: true, analysis: parsed })
+    return res.status(200).json({ success: true, analysis: parsed, model: response.model })
   } catch (err) {
     const sanitized = sanitizeInternalError(err)
     console.error('Falha na requisição Gemini:', sanitized.errorCode)

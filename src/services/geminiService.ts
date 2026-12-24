@@ -89,20 +89,22 @@ function directFileReader(file: File | Blob): Promise<{ base64: string; mimeType
  */
 export class GeminiService {
   /** Check real image analysis without uploading any of the user's photographs. */
-  static async checkConnection(apiKey?: string, signal?: AbortSignal): Promise<void> {
-    await requestGeminiAnalysis('/api/analyze-photo', {
+  static async checkConnection(apiKey?: string, signal?: AbortSignal): Promise<{model?:string;latencyMs:number}> {
+    const started=Date.now()
+    const result=await requestGeminiAnalysis('/api/analyze-photo', {
       apiKey: apiKey?.trim() || undefined,
       base64Image: TEST_IMAGE,
       mimeType: 'image/png',
       styleProfile: 'natural',
       filename: 'alatus-connection-test.png'
     }, signal)
+    return {model:result.geminiModel,latencyMs:Date.now()-started}
   }
 
   static async testApiKey(apiKey: string): Promise<{ success: boolean; message: string }> {
     try {
-      await this.checkConnection(apiKey)
-      return { success: true, message: 'Gemini conectado: análise de imagem validada com sucesso.' }
+      const {model,latencyMs}=await this.checkConnection(apiKey)
+      return { success: true, message: `Gemini conectado: análise de imagem validada com sucesso${model?' · '+model:''} · ${(latencyMs/1000).toFixed(1)} s.` }
     } catch (error) {
       return { success: false, message: error instanceof Error ? error.message : 'Falha ao testar a conexão.' }
     }

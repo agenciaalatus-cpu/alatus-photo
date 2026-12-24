@@ -117,12 +117,12 @@ export function buildHistogram(rgba: ArrayLike<number>, bins=64) {
   const count = Math.max(2,Math.min(256,Math.floor(bins)))
   const red = new Array<number>(count).fill(0),green = red.slice(),blue = red.slice(),luma = red.slice()
   const index = (v:number) => Math.min(count-1,Math.max(0,Math.floor(v*count/256)))
-  let pixels=0,shadows=0,highlights=0
+  let pixels=0,shadows=0,highlights=0,channelHigh=0
   for (let i=0;i+3<rgba.length;i+=4) {
     if(rgba[i+3]<128) continue
     const r=rgba[i],g=rgba[i+1],b=rgba[i+2],y=.2126*r+.7152*g+.0722*b
     red[index(r)]++;green[index(g)]++;blue[index(b)]++;luma[index(y)]++;pixels++
-    shadows+=Number(y<=3);highlights+=Number(y>=252)
+    shadows+=Number(y<=3);highlights+=Number(y>=252);channelHigh+=Number(Math.max(r,g,b)>=252)
   }
-  return {red,green,blue,luma,pixels,shadows:pixels?shadows/pixels:0,highlights:pixels?highlights/pixels:0}
+  return {red,green,blue,luma,pixels,shadows:pixels?shadows/pixels:0,highlights:pixels?highlights/pixels:0,channelHigh:pixels?channelHigh/pixels:0}
 }

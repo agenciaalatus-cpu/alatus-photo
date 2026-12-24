@@ -77,6 +77,7 @@ export interface AIAnalysisResult {
   confidence: number
   reasoning_summary: string
   simulated?: boolean
+  geminiModel?: string
   diagnostics?: PhotoDiagnostics
   harmonized?: boolean
 }
