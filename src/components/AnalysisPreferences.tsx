@@ -2,7 +2,7 @@ import { PHOTO_PROFILES, getPhotoProfile } from '../../shared/photoProfiles.js'
 import type { AppSettings, StyleProfile } from '../types/photo'
 import { useId } from 'react'
 
-type Preferences = Pick<AppSettings, 'styleProfile' | 'autoEditStrength' | 'batchConsistency'>
+type Preferences = Pick<AppSettings, 'styleProfile' | 'autoEditStrength' | 'batchConsistency' | 'autoSelectiveMasks'>
 
 export function AnalysisPreferences({ settings, onChange }: { settings: Preferences; onChange: (update: Partial<Preferences>) => void }) {
   const id = useId()
@@ -31,6 +31,10 @@ export function AnalysisPreferences({ settings, onChange }: { settings: Preferen
           <span className="block text-xs font-bold text-[var(--text-primary)]">Harmonizar fotos semelhantes no lote</span>
           <span className="block text-[11px] text-[var(--text-secondary)] mt-1">Suaviza diferenças de contraste e cor entre cenas parecidas. Mantém exposição individual e não copia ajustes de cenários diferentes.</span>
         </span>
+      </label>
+      <label className="flex items-start gap-3 cursor-pointer rounded-xl border border-[var(--border-color)] p-3 bg-[var(--bg-subtle)]">
+        <input type="checkbox" checked={settings.autoSelectiveMasks===true} onChange={e=>onChange({autoSelectiveMasks:e.target.checked})} className="mt-0.5 w-4 h-4 accent-[#00509E] shrink-0"/>
+        <span><span className="block text-xs font-bold">Aplicar máscaras sugeridas pelo Gemini no lote</span><span className="block text-[11px] text-[var(--text-secondary)] mt-1">Opcional. Usa regiões aproximadas do assunto e fundo, com ajustes suaves. Revise na aba Máscaras. No modo somente análise, não aplica.</span></span>
       </label>
     </div>
   )

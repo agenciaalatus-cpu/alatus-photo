@@ -1,6 +1,7 @@
 import type { AIAnalysisResult, PhotoAdjustments, PhotoDiagnostics, StyleProfile } from '../types/photo.ts'
 import { SAFE_BOUNDS, DEFAULT_ADJUSTMENTS } from '../types/photo.ts'
 import { recommendLocal } from './editorialCalibration.ts'
+import { parseGeminiMasks } from './localMasks.ts'
 import { measureImage } from './photoDiagnostics.ts'
 
 /**
@@ -79,6 +80,7 @@ export function validateAIAnalysis(data: any): AIAnalysisResult {
       straighten_degrees: clamp(Number(data.composition?.straighten_degrees ?? 0), -45, 45)
     },
     recommended_edit: safeEdits,
+    suggestedMasks: parseGeminiMasks(data.selective),
     style: String(data.style || 'natural'),
     confidence: clamp(Number(data.confidence ?? 0.85), 0.1, 1.0),
     reasoning_summary: String(data.reasoning_summary || 'Análise visual concluída com ajustes otimizados para iluminação e cores.')

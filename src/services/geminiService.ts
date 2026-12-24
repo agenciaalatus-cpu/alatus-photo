@@ -135,11 +135,12 @@ export class GeminiService {
     diagnostics?: PhotoDiagnostics
   ): Promise<AIAnalysisResult> {
     const { base64, mimeType } = await fileToBase64(file)
+    const {masks: _localMasks,...globalAdjustments}=currentAdjustments
     const result = await requestGeminiAnalysis('/api/reanalyze-photo', {
       apiKey: apiKey?.trim() || undefined,
       base64Image: base64,
       mimeType,
-      currentAdjustments,
+      currentAdjustments:globalAdjustments,
       userFeedback,
       styleProfile,
       diagnostics

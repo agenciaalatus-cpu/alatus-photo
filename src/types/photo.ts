@@ -37,6 +37,24 @@ export interface ImageComposition {
   straighten_degrees: number // -45 to 45
 }
 
+export type LocalControl = 'exposure' | 'contrast' | 'highlights' | 'shadows' | 'temperature' | 'tint' | 'saturation' | 'vibrance' | 'sharpness' | 'noise_reduction'
+export type LocalEdits = Partial<Record<LocalControl, number>>
+export interface MaskRegion { cx:number; cy:number; rx:number; ry:number }
+export type MaskKind = 'region' | 'shadows' | 'highlights' | 'warm-colors'
+/** Coordinates are normalized to the oriented original, never another photo. */
+export interface LocalMask {
+  id:string
+  kind:MaskKind
+  label:string
+  enabled:boolean
+  invert:boolean
+  opacity:number // 0..100
+  feather:number // 10..100
+  regions:MaskRegion[]
+  edits:LocalEdits
+  origin:'manual'|'gemini'
+}
+
 export interface PhotoAdjustments {
   // Light
   exposure: number       // -2.0 to +2.0
@@ -55,6 +73,9 @@ export interface PhotoAdjustments {
   // Details
   sharpness: number      // 0 to 100
   noise_reduction: number// 0 to 100
+
+  // Selective adjustments are applied after the global development.
+  masks?: LocalMask[]
 
   // Geometry
   rotation?: number      // -180 to 180
@@ -78,6 +99,7 @@ export interface AIAnalysisResult {
   reasoning_summary: string
   simulated?: boolean
   geminiModel?: string
+  suggestedMasks?: LocalMask[]
   diagnostics?: PhotoDiagnostics
   harmonized?: boolean
 }
@@ -132,6 +154,7 @@ export interface AppSettings {
   styleProfile: StyleProfile
   autoEditStrength: number
   batchConsistency: boolean
+  autoSelectiveMasks?: boolean
   customInstruction: string
   autoEditMode: boolean // Modo IA AUTO
   analysisOnlyMode: boolean // Modo Somente Analisar
