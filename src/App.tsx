@@ -1,10 +1,9 @@
-import React, { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { Header } from './components/Header'
 import { Dashboard } from './components/Dashboard'
 import { BatchView } from './components/BatchView'
 import { StudioEditor } from './components/StudioEditor'
 import { ExportModal } from './components/ExportModal'
-import { DetailEditorModal } from './components/DetailEditorModal'
 import { SettingsModal } from './components/SettingsModal'
 import { HistoryModal } from './components/HistoryModal'
 import { DuplicateDetectionModal } from './components/DuplicateDetectionModal'
@@ -13,10 +12,10 @@ import {
   AppSettings, 
   BatchSession, 
   PhotoAdjustments, 
-  AIAnalysisResult,
+  AIAnalysisResult, ReviewMark,
   DEFAULT_ADJUSTMENTS 
 } from './types/photo'
-import { StorageService, DEFAULT_SETTINGS } from './services/storageService'
+import { StorageService } from './services/storageService'
 import { GeminiService } from './services/geminiService'
 import { GeminiRun } from './services/geminiRun'
 import type { FallbackRequest, RunStatus } from './services/geminiRun'
@@ -26,8 +25,11 @@ import { measureImage } from './services/photoDiagnostics'
 import { calibrateAnalysis } from './services/editorialCalibration'
 import { planBatchHarmony } from './services/batchHarmony'
 import { ImageEditingService } from './services/imageEditingService'
-import { ExportService, ExportProgress } from './services/exportService'
-import { createSamplePhotoFiles, createSampleDuplicatesBatch } from './utils/samplePhotos'
+import { ExportService } from './services/exportService'
+import { createSamplePhotoFiles } from './utils/samplePhotos'
+
+import { DEFAULT_FILTER, emptyTimeline, toggleSelection, resolveScope, manualChange, pushEdit, stepTimeline, applyEditTransaction, mergeAdjustmentGroups, isReady, type EditTransaction, type AdjustmentGroup } from './services/workspaceFlow'
+import type { WorkspaceActions } from './components/WorkspaceToolbar'
 
 export function App() {
   const [settings, setSettings] = useState<AppSettings>(() => StorageService.loadSettings())
@@ -38,27 +40,53 @@ export function App() {
   const previewTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
   const [viewMode, setViewMode] = useState<'studio' | 'grid'>('studio')
 
+  const [selection,setSelection] = useState<Set<string>>(new Set())
+  const [filter,setFilter] = useState({...DEFAULT_FILTER})
+  const [timeline,setTimeline] = useState(emptyTimeline)
+  const timelineRef = useRef(timeline)
+  const latestPhotos = useRef(photos)
+  useEffect(()=>{latestPhotos.current=photos},[photos])
+  const sessionId = useRef('batch_'+crypto.randomUUID())
+  const [isSaving,setIsSaving] = useState(false)
+  const savingRef = useRef(false)
+  const [saveAfterRun,setSaveAfterRun] = useState(false)
+  const [exportScope,setExportScope] = useState<string[]|undefined>()
+  const toastTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined)
+  const notify=(message:string)=>{setToastMessage(message);clearTimeout(toastTimer.current);toastTimer.current=setTimeout(()=>setToastMessage(null),4500)}
+  const resetTimeline=()=>{timelineRef.current=emptyTimeline();setTimeline(timelineRef.current)}
+  const resetWorkspace=()=>{resetTimeline();setSelection(new Set());setFilter({...DEFAULT_FILTER})}
+  const saveSession = async (snapshot: PhotoItem[], showToast=true) => {
+    if(!snapshot.length||savingRef.current||activeRunRef.current)return
+    savingRef.current=true;setIsSaving(true)
+    try {
+      const ready=snapshot.filter(isReady).length
+      const now=Date.now()
+      const batch:BatchSession={id:sessionId.current,name:`Lote ${new Date(now).toLocaleDateString('pt-BR')} (${snapshot.length} fotos)`,date:new Date(now).toLocaleDateString('pt-BR'),timestamp:now,photosCount:snapshot.length,totalBytes:snapshot.reduce((sum,p)=>sum+p.fileSize,0),status:ready===snapshot.length?'completed':ready?'partial_error':'draft',photos:snapshot}
+      await StorageService.saveBatchToHistory(batch)
+      setHistory(await StorageService.loadHistoryAsync())
+      if(showToast)notify('Sessão salva neste navegador, com os originais e seus ajustes.')
+    } catch {notify('Não foi possível salvar a sessão. Verifique o espaço disponível do navegador.')}
+    finally{savingRef.current=false;setIsSaving(false)}
+  }
+
   // Modals state
   const [isSettingsOpen, setIsSettingsOpen] = useState(false)
   const [settingsTab, setSettingsTab] = useState<'api' | 'style'>('api')
   const [isHistoryOpen, setIsHistoryOpen] = useState(false)
-  const [isEditorOpen, setIsEditorOpen] = useState(false)
   const [isExportModalOpen, setIsExportModalOpen] = useState(false)
   const [isDuplicateModalOpen, setIsDuplicateModalOpen] = useState(false)
   const [toastMessage, setToastMessage] = useState<string | null>(null)
 
   // Processing state
   const [isProcessing, setIsProcessing] = useState(false)
-  const [currentProcessingPhoto, setCurrentProcessingPhoto] = useState<PhotoItem | null>(null)
   const [isHarmonizing, setIsHarmonizing] = useState(false)
   const activeRunRef = useRef<GeminiRun | null>(null)
   const [connectionStatus, setConnectionStatus] = useState<RunStatus | null>(null)
   const [fallbackRequest, setFallbackRequest] = useState<FallbackRequest | null>(null)
   const fallbackResolver = useRef<((accepted: boolean) => void) | null>(null)
 
-  // Export state
-  const [isExporting, setIsExporting] = useState(false)
-  const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null)
+
+  useEffect(()=>{if(saveAfterRun&&!isProcessing&&!isSaving){setSaveAfterRun(false);if(photos.some(isReady))void saveSession(photos,false)}},[saveAfterRun,isProcessing,isSaving,photos])
 
   // Load persistent history from IndexedDB on startup
   useEffect(() => {
@@ -95,7 +123,9 @@ export function App() {
 
   // Load photos into current batch
   const handleFilesSelected = async (files: File[]) => {
+    if(activeRunRef.current)return
     const newItems: PhotoItem[] = []
+    let rejected=0
 
     for (const file of files) {
       const url = URL.createObjectURL(file)
@@ -107,6 +137,7 @@ export function App() {
         img.src = url
       })
 
+      if(!img.naturalWidth||!img.naturalHeight){URL.revokeObjectURL(url);rejected++;continue}
       newItems.push({
         id: 'photo_' + Math.random().toString(36).substring(2, 9) + '_' + Date.now(),
         filename: file.name,
@@ -122,32 +153,15 @@ export function App() {
       })
     }
 
-    setPhotos((prev) => {
-      const next = [...prev, ...newItems]
-      if (!selectedPhoto && next.length > 0) {
-        setSelectedPhoto(next[0])
-      }
-      return next
-    })
+    if(rejected)notify(`${rejected} arquivo(s) não puderam ser abertos.`)
+    if(activeRunRef.current){newItems.forEach(p=>URL.revokeObjectURL(p.originalUrl));return}
+    if(!selectedPhoto&&newItems.length)setSelectedPhoto(newItems[0])
+    setPhotos(prev=>[...prev,...newItems])
   }
 
   const handleLoadSamples = async () => {
     const sampleFiles = await createSamplePhotoFiles()
     await handleFilesSelected(sampleFiles)
-  }
-
-  // Generate test batches of configurable sizes (small: 4, medium: 12, large: 24)
-  const handleGenerateTestBatch = async (count: number) => {
-    const baseSamples = await createSamplePhotoFiles()
-    const files: File[] = []
-    for (let i = 0; i < count; i++) {
-      const base = baseSamples[i % baseSamples.length]
-      const ext = base.name.substring(base.name.lastIndexOf('.'))
-      const nameWithoutExt = base.name.substring(0, base.name.lastIndexOf('.'))
-      const newName = `${nameWithoutExt}_#${i + 1}${ext}`
-      files.push(new File([base], newName, { type: base.type }))
-    }
-    await handleFilesSelected(files)
   }
 
   // Helper to safely update a single photo's status and progress
@@ -184,7 +198,6 @@ export function App() {
     activeRunRef.current = null
     setIsProcessing(false)
     setIsHarmonizing(false)
-    setCurrentProcessingPhoto(null)
   }
 
   const handleCancelProcessing = () => {
@@ -254,6 +267,7 @@ export function App() {
         userAdjustments: adjustmentsToApply,
         editedUrl,
         isOnlyAnalyzed: settings.analysisOnlyMode,
+        manualEdited: false, lastUpdated: undefined,
         status: 'completed',
         statusMessage: analysis.simulated ? 'Concluído com motor heurístico' : 'Concluído com Gemini',
         errorMessage: undefined,
@@ -283,7 +297,6 @@ export function App() {
     const plan = planBatchHarmony(processed)
     if (!plan.size) return
     setIsHarmonizing(true)
-    setCurrentProcessingPhoto(null)
     for (const photo of processed) {
       if (run.signal.aborted) break
       const analysis = plan.get(photo.id)
@@ -316,10 +329,11 @@ export function App() {
 
   // Every batch (including individual/batch retries) must pass the real image preflight.
   const handleStartProcessing = async (ids?: string[]) => {
-    if (activeRunRef.current) return
+    if (activeRunRef.current || savingRef.current) return
     const pendingPhotos = photos.filter((p) =>
       ids ? ids.includes(p.id) && p.status !== 'analyzing' && p.status !== 'editing' : p.status === 'waiting' || p.status === 'error')
     if (pendingPhotos.length === 0) return
+    if(pendingPhotos.some(p=>p.manualEdited)&&!confirm('A análise automática substituirá os ajustes manuais das fotos pendentes selecionadas. Deseja continuar?'))return
 
     const usage = StorageService.loadUsage()
     if (usage.dailyCount >= (settings.dailyLimit || 100)) {
@@ -332,13 +346,13 @@ export function App() {
     try {
       await run.preflight((signal) => GeminiService.checkConnection(settings.geminiApiKey, signal))
       started = true
+      resetTimeline()
       const maxConcurrency = Math.max(1, Math.min(3, settings.maxConcurrency || 2))
       let currentIndex = 0
       const processed: PhotoItem[] = []
       const runWorker = async () => {
         while (currentIndex < pendingPhotos.length && !run.signal.aborted) {
           const item = pendingPhotos[currentIndex++]
-          setCurrentProcessingPhoto(item)
           const completed = await processSinglePhoto(item, run)
           if (completed.status === 'completed' && !run.signal.aborted) processed.push(completed)
         }
@@ -352,31 +366,10 @@ export function App() {
     }
 
     if (!started) return
-    // Preserve completed results in history even when the remaining queue was paused.
-    setPhotos((currentPhotos) => {
-      const completed = currentPhotos.filter((p) => p.status === 'completed').length
-      if (completed > 0) {
-        const batchSession: BatchSession = {
-          id: 'batch_' + Date.now(),
-          name: `Lote ${new Date().toLocaleDateString('pt-BR')} (${completed} fotos)`,
-          date: new Date().toLocaleDateString('pt-BR'),
-          timestamp: Date.now(),
-          photosCount: currentPhotos.length,
-          totalBytes: currentPhotos.reduce((a, b) => a + b.fileSize, 0),
-          status: completed === currentPhotos.length ? 'completed' : 'partial_error',
-          photos: currentPhotos
-        }
-        StorageService.saveBatchToHistory(batchSession).then(() => {
-          StorageService.loadHistoryAsync().then(setHistory)
-        })
-      }
-      return currentPhotos
-    })
+    setSaveAfterRun(true)
   }
 
   const handleRetryPhoto = (photoId: string) => handleStartProcessing([photoId])
-
-  const handleRetryFailedPhotos = () => handleStartProcessing(photos.filter(p => p.status === 'error').map(p => p.id))
 
   const handleReanalyze = async (
     photo: PhotoItem,
@@ -402,21 +395,21 @@ export function App() {
 
   const handleRemovePhoto = (photoId: string) => {
     if (activeRunRef.current) return
-    setPhotos((prev) => {
-      const removed = prev.find((p) => p.id === photoId)
-      if (removed?.originalUrl) URL.revokeObjectURL(removed.originalUrl)
-      const remaining = prev.filter((p) => p.id !== photoId)
-      if (selectedPhoto?.id === photoId) {
-        setSelectedPhoto(remaining.length > 0 ? remaining[0] : null)
-      }
-      return remaining
-    })
+    setSelection(prev=>toggleSelection(prev,[photoId],false))
+    const removed=photos.find(p=>p.id===photoId)
+    if(removed)URL.revokeObjectURL(removed.originalUrl)
+    const remaining=photos.filter(p=>p.id!==photoId)
+    setPhotos(prev=>prev.filter(p=>p.id!==photoId))
+    if(selectedPhoto?.id===photoId)setSelectedPhoto(remaining[0]??null)
   }
 
   const handleClearBatch = () => {
-    if (activeRunRef.current) return
+    if (activeRunRef.current||savingRef.current) return
     if (confirm('Deseja realmente remover todas as fotos deste lote?')) {
       photos.forEach((p) => URL.revokeObjectURL(p.originalUrl))
+      setSaveAfterRun(false)
+      resetWorkspace()
+      sessionId.current='batch_'+crypto.randomUUID()
       setPhotos([])
       setSelectedPhoto(null)
       setViewMode('studio')
@@ -427,23 +420,13 @@ export function App() {
   const handleRemoveDuplicates = (photoIdsToRemove: string[]) => {
     if (activeRunRef.current) return
     if (photoIdsToRemove.length === 0) return
+    setSelection(prev=>toggleSelection(prev,photoIdsToRemove,false))
 
-    setPhotos((prev) => {
-      const remaining: PhotoItem[] = []
-      for (const p of prev) {
-        if (photoIdsToRemove.includes(p.id)) {
-          if (p.originalUrl) URL.revokeObjectURL(p.originalUrl)
-        } else {
-          remaining.push(p)
-        }
-      }
-
-      if (selectedPhoto && photoIdsToRemove.includes(selectedPhoto.id)) {
-        setSelectedPhoto(remaining.length > 0 ? remaining[0] : null)
-      }
-
-      return remaining
-    })
+    const ids=new Set(photoIdsToRemove)
+    photos.filter(p=>ids.has(p.id)).forEach(p=>URL.revokeObjectURL(p.originalUrl))
+    const remaining=photos.filter(p=>!ids.has(p.id))
+    setPhotos(prev=>prev.filter(p=>!ids.has(p.id)))
+    if(selectedPhoto&&ids.has(selectedPhoto.id))setSelectedPhoto(remaining[0]??null)
 
     setToastMessage(
       `${photoIdsToRemove.length} ${
@@ -451,11 +434,6 @@ export function App() {
       }. As melhores fotos foram mantidas com sucesso!`
     )
     setTimeout(() => setToastMessage(null), 4500)
-  }
-
-  const handleLoadDuplicateSamples = async () => {
-    const sampleFiles = await createSampleDuplicatesBatch()
-    await handleFilesSelected(sampleFiles)
   }
 
   // Wait for decoding and debounce thumbnails during slider movement.
@@ -490,83 +468,81 @@ export function App() {
     }
   }, [])
 
-  // Apply the same adjustments across the batch, leaving originals untouched.
-  const handleApplyAdjustmentsToBatch = (newAdjustments: PhotoAdjustments) => {
-    const applied = { ...newAdjustments }
-    setPhotos((prev) => prev.map((p) => ({
-      ...p,
-      userAdjustments: applied,
-      isOnlyAnalyzed: false,
-      lastUpdated: Date.now()
-    })))
-    photos.forEach((photo) => queuePreview(photo, applied))
+  // Every transaction changes only the requested photo IDs; originals remain untouched.
+  const publishTransaction=(tx:EditTransaction,direction:'undo'|'redo')=>{
+    const next=applyEditTransaction(latestPhotos.current,tx,direction)
+    latestPhotos.current=next
+    setPhotos(prev=>applyEditTransaction(prev,tx,direction))
+    for(const change of tx.changes){const p=next.find(p=>p.id===change.id);if(p)queuePreview(p,p.userAdjustments)}
   }
-
-  // Batch Export to ZIP
-  const handleExportBatch = async () => {
-    const completed = photos.filter((p) => p.status === 'completed')
-    if (activeRunRef.current || completed.length === 0) return
-
-    setIsExporting(true)
-    setExportProgress({ current: 0, total: completed.length, currentFilename: '', percentage: 0 })
-
-    try {
-      await ExportService.exportBatchToZip(completed, settings, (p) => {
-        setExportProgress(p)
-      })
-
-      // Section 27: Privacy - cleanup if configured
-      if (settings.deleteAfterExport) {
-        // Clear object URLs and notify user
-        setTimeout(() => {
-          setExportProgress(null)
-          setIsExporting(false)
-        }, 1500)
-      } else {
-        setIsExporting(false)
-        setExportProgress(null)
-      }
-    } catch (err: any) {
-      alert(`Erro na exportação: ${err.message || 'Falha ao gerar ZIP'}`)
-      setIsExporting(false)
-      setExportProgress(null)
-    }
+  const commitEdit=(tx:EditTransaction)=>{
+    if(!tx.changes.length||activeRunRef.current)return
+    timelineRef.current=pushEdit(timelineRef.current,tx);setTimeline(timelineRef.current)
+    publishTransaction(tx,'redo')
   }
-
-  // Update manual adjustments for a photo
-  const handleUpdatePhotoAdjustments = (
-    photoId: string,
-    newAdjustments: PhotoAdjustments,
-    newAnalysis?: any
-  ) => {
-    const photo = photos.find((p) => p.id === photoId)
-    if (!photo) return
-    const applied = { ...newAdjustments }
-    setPhotos((prev) => prev.map((p) => p.id === photoId ? {
-      ...p,
-      userAdjustments: applied,
-      analysis: newAnalysis || p.analysis,
-      isOnlyAnalyzed: false,
-      lastUpdated: Date.now()
-    } : p))
-    queuePreview(photo, applied)
+  const handleUpdatePhotoAdjustments=(id:string,newAdjustments:PhotoAdjustments,newAnalysis?:AIAnalysisResult,mergeKey?:string)=>{
+    const photo=latestPhotos.current.find(p=>p.id===id)
+    if(!photo||activeRunRef.current)return
+    const change=manualChange(photo,newAdjustments,newAnalysis)
+    if(change)commitEdit({changes:[change],label:newAnalysis?'Reanálise':'Ajuste',at:Date.now(),mergeKey})
   }
-
-  // Restore past batch from history
-  const handleSelectHistoryBatch = (batch: BatchSession) => {
-    if (activeRunRef.current) return
-    setPhotos(batch.photos)
+  const handleSyncAdjustments=(source:PhotoItem,ids:string[],groups:AdjustmentGroup[])=>{
+    if(activeRunRef.current||!groups.length)return
+    const changes=resolveScope(latestPhotos.current,ids).filter(p=>p.id!==source.id).flatMap(p=>{
+      const change=manualChange(p,mergeAdjustmentGroups(source.userAdjustments,p.userAdjustments,groups))
+      return change?[change]:[]
+    })
+    commitEdit({changes,label:'Sincronização de ajustes',at:Date.now()})
+    notify(changes.length?`Ajustes sincronizados em ${changes.length} foto(s).`:'As fotos já tinham esses ajustes.')
+  }
+  const moveTimeline=(direction:'undo'|'redo')=>{
+    if(activeRunRef.current)return
+    const step=stepTimeline(timelineRef.current,direction)
+    if(!step.transaction)return
+    timelineRef.current=step.timeline;setTimeline(step.timeline)
+    publishTransaction(step.transaction,direction)
+  }
+  const handleOpenExport=(ids?:string[])=>{
+    if(activeRunRef.current||!resolveScope(photos,ids).some(isReady))return
+    setExportScope(ids);setIsExportModalOpen(true)
+  }
+  const handleExportSinglePhoto=(photo:PhotoItem)=>{
+    if(!activeRunRef.current&&isReady(photo))void ExportService.exportSinglePhoto(photo,settings).catch(()=>notify('Não foi possível exportar esta foto.'))
+  }
+  const handleReview=(ids:string[],mark:ReviewMark)=>{
+    if(activeRunRef.current)return
+    const chosen=new Set(ids)
+    setPhotos(prev=>prev.map(p=>chosen.has(p.id)?{...p,reviewMark:mark}:p))
+  }
+  const handleSelectHistoryBatch=(batch:BatchSession)=>{
+    if(activeRunRef.current||savingRef.current)return
+    if(!batch.photos.length||batch.photos.some(p=>!(p.file instanceof Blob))){notify('Originais indisponíveis nesta sessão antiga. Importe novamente os arquivos originais.');return}
+    if(photos.length&&!confirm('Abrir esta sessão substituirá o lote atual na tela. Continue somente se já salvou os ajustes desejados.'))return
+    setSaveAfterRun(false)
+    photos.forEach(p=>URL.revokeObjectURL(p.originalUrl))
+    const restored=batch.photos.map(p=>({...p,originalUrl:URL.createObjectURL(p.file),editedUrl:undefined}))
+    resetWorkspace();sessionId.current=batch.id;setPhotos(restored);setSelectedPhoto(restored[0]);setViewMode('studio');setIsHistoryOpen(false)
+    restored.filter(isReady).forEach(p=>queuePreview(p,p.userAdjustments))
+  }
+  const workspaceActions:WorkspaceActions={
+    photos,selection,isProcessing,settings,isSaving,
+    onToggleSelection:(ids,checked)=>setSelection(prev=>toggleSelection(prev,ids,checked)),
+    onClearSelection:()=>setSelection(new Set()),onReview:handleReview,
+    onStartProcessing:ids=>void handleStartProcessing(ids),onCancelProcessing:handleCancelProcessing,
+    onOpenExport:handleOpenExport,onOpenAnalysisSettings:()=>{if(!activeRunRef.current){setSettingsTab('style');setIsSettingsOpen(true)}},
+    onAddMorePhotos:handleFilesSelected,onOpenDuplicateModal:()=>setIsDuplicateModalOpen(true),
+    onSaveSession:()=>void saveSession(photos),onClearBatch:handleClearBatch
   }
 
   return (
-    <div className="min-h-screen flex flex-col bg-[var(--bg-app)] text-[var(--text-primary)] transition-colors duration-200">
+    <div className="h-dvh overflow-hidden flex flex-col bg-[var(--bg-app)] text-[var(--text-primary)] transition-colors duration-200">
       {/* Top Header */}
       <Header
         settings={settings}
         connectionStatus={connectionStatus}
         isProcessing={isProcessing}
-        onOpenSettings={() => { setSettingsTab('api'); setIsSettingsOpen(true) }}
-        onOpenHistory={() => setIsHistoryOpen(true)}
+        onOpenSettings={() => { if(activeRunRef.current)return; setSettingsTab('api'); setIsSettingsOpen(true) }}
+        onOpenHistory={() => {if(!activeRunRef.current&&!savingRef.current)setIsHistoryOpen(true)}}
         onToggleTheme={handleToggleTheme}
         historyCount={history.length}
         hasPhotos={photos.length > 0}
@@ -580,7 +556,7 @@ export function App() {
         </div>
       )}
       {/* Main View Area (Studio Editor is the primary editing workspace) */}
-      <main className="flex-1 flex flex-col overflow-hidden">
+      <main className="flex-1 min-h-0 flex flex-col overflow-hidden">
         {photos.length === 0 ? (
           <div className="pb-16 overflow-y-auto">
             <Dashboard
@@ -591,72 +567,35 @@ export function App() {
             />
           </div>
         ) : viewMode === 'studio' ? (
-          <StudioEditor
-            photos={photos}
+          <StudioEditor {...workspaceActions}
             selectedPhoto={selectedPhoto || photos[0]}
-            isProcessing={isProcessing}
-            currentProcessingPhoto={photos.find((p) => p.id === currentProcessingPhoto?.id) || currentProcessingPhoto}
-            settings={settings}
-            onOpenAnalysisSettings={() => { setSettingsTab('style'); setIsSettingsOpen(true) }}
-            onSelectPhoto={(photo) => setSelectedPhoto(photo)}
+            onSelectPhoto={setSelectedPhoto}
             onUpdatePhotoAdjustments={handleUpdatePhotoAdjustments}
+            onSyncAdjustments={handleSyncAdjustments}
             onReanalyze={handleReanalyze}
-            onApplyAdjustmentsToBatch={handleApplyAdjustmentsToBatch}
-            onStartProcessing={() => handleStartProcessing()}
-            onCancelProcessing={handleCancelProcessing}
-            onOpenExportModal={() => { if (!activeRunRef.current) setIsExportModalOpen(true) }}
-            onExportSinglePhoto={(photo) => { if (!activeRunRef.current) void ExportService.exportSinglePhoto(photo, settings) }}
-            onSwitchToGridView={() => setViewMode('grid')}
-            onAddMorePhotos={handleFilesSelected}
+            onExportSinglePhoto={handleExportSinglePhoto}
             onRemovePhoto={handleRemovePhoto}
             onRetryPhoto={handleRetryPhoto}
-            onClearBatch={handleClearBatch}
-            onOpenDuplicateModal={() => setIsDuplicateModalOpen(true)}
+            onUndo={()=>moveTimeline('undo')} onRedo={()=>moveTimeline('redo')}
+            canUndo={timeline.undo.length>0} canRedo={timeline.redo.length>0}
+            keyboardEnabled={!isSettingsOpen&&!isHistoryOpen&&!isExportModalOpen&&!isDuplicateModalOpen&&!fallbackRequest}
           />
         ) : (
-          <div className="pb-16 overflow-y-auto">
-            <BatchView
-              photos={photos}
-              isProcessing={isProcessing}
-              isExporting={isExporting}
-              exportProgress={exportProgress}
-              currentProcessingPhoto={photos.find((p) => p.id === currentProcessingPhoto?.id) || currentProcessingPhoto}
-              settings={settings}
-              onOpenAnalysisSettings={() => { setSettingsTab('style'); setIsSettingsOpen(true) }}
-              onStartProcessing={() => handleStartProcessing()}
-              onCancelProcessing={handleCancelProcessing}
-              onExportBatch={handleExportBatch}
-              onOpenExportModal={() => { if (!activeRunRef.current) setIsExportModalOpen(true) }}
-              onSwitchToStudioView={() => setViewMode('studio')}
-              onClearBatch={handleClearBatch}
-              onSelectPhoto={(photo) => {
-                setSelectedPhoto(photo)
-                setViewMode('studio')
-              }}
-              onRetryPhoto={handleRetryPhoto}
-              onRetryFailedPhotos={handleRetryFailedPhotos}
-              onRemovePhoto={handleRemovePhoto}
-              onAddMorePhotos={handleFilesSelected}
-              onGenerateTestBatch={handleGenerateTestBatch}
-              onOpenDuplicateModal={() => setIsDuplicateModalOpen(true)}
-              onLoadDuplicateSamples={handleLoadDuplicateSamples}
-            />
-          </div>
+          <BatchView {...workspaceActions} filter={filter} onFilterChange={setFilter}
+            onSelectPhoto={photo=>{setSelectedPhoto(photo);setViewMode('studio')}}
+            onRetryPhoto={handleRetryPhoto} onRemovePhoto={handleRemovePhoto} onExportSinglePhoto={handleExportSinglePhoto}
+          />
         )}
       </main>
 
-      {/* Advanced Batch Export Modal (Requirement 6) */}
-      <ExportModal
-        isOpen={isExportModalOpen}
-        onClose={() => setIsExportModalOpen(false)}
-        photos={photos}
+      {isExportModalOpen&&<ExportModal
+        isOpen={true}
+        onClose={()=>setIsExportModalOpen(false)}
+        photos={resolveScope(photos,exportScope)}
+        scopeLabel={exportScope?'Seleção':'Lote'}
         settings={settings}
         onUpdateSettings={handleUpdateSettings}
-        onRetryFailedPhotos={(failedIds) => {
-          setIsExportModalOpen(false)
-          void handleStartProcessing(failedIds)
-        }}
-      />
+      />}
 
       {/* Duplicate & Burst Detection Modal (Keeps the best photo) */}
       <DuplicateDetectionModal
@@ -665,23 +604,6 @@ export function App() {
         photos={photos}
         onRemoveDuplicates={handleRemoveDuplicates}
       />
-
-      {/* Detail Photo Inspector & Split Comparison Modal */}
-      {isEditorOpen && selectedPhoto && (
-        <DetailEditorModal
-          photo={selectedPhoto}
-          photos={photos}
-          isOpen={isEditorOpen}
-          onClose={() => {
-            setIsEditorOpen(false)
-            setSelectedPhoto(null)
-          }}
-          settings={settings}
-          onUpdatePhotoAdjustments={handleUpdatePhotoAdjustments}
-            onReanalyze={handleReanalyze}
-          onNavigatePhoto={(p) => setSelectedPhoto(p)}
-        />
-      )}
 
       {/* Settings Modal */}
       {isSettingsOpen && <SettingsModal
@@ -697,17 +619,8 @@ export function App() {
         isOpen={isHistoryOpen}
         onClose={() => setIsHistoryOpen(false)}
         history={history}
-        onSelectBatch={(batch) => {
-          handleSelectHistoryBatch(batch)
-          if (batch.photos && batch.photos.length > 0) {
-            setSelectedPhoto(batch.photos[0])
-            setViewMode('studio')
-          }
-        }}
-        onClearHistory={() => {
-          StorageService.clearHistory()
-          setHistory([])
-        }}
+        onSelectBatch={handleSelectHistoryBatch}
+        onClearHistory={async()=>{if(confirm('Apagar todas as sessões salvas neste navegador? Os arquivos do computador não serão alterados.')){await StorageService.clearHistory();setHistory([])}}}
       />
 
       {fallbackRequest && (
@@ -716,10 +629,8 @@ export function App() {
 
       {/* Toast Notification Alert */}
       {toastMessage && (
-        <div className="fixed bottom-6 right-6 z-60 max-w-md p-4 rounded-2xl bg-[var(--bg-elevated)] border border-[#00509E] text-white shadow-2xl shadow-[#00509E]/30 flex items-center gap-3 animate-fade-in">
-          <div className="w-8 h-8 rounded-xl bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 flex items-center justify-center shrink-0">
-            ✓
-          </div>
+        <div role="status" className="fixed bottom-6 right-6 z-60 max-w-md p-4 rounded-2xl bg-[var(--bg-elevated)] border border-[#00509E] text-[var(--text-primary)] shadow-2xl shadow-[#00509E]/30 flex items-center gap-3 animate-fade-in">
+          
           <p className="text-xs font-semibold leading-relaxed">
             {toastMessage}
           </p>

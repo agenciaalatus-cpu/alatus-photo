@@ -43,18 +43,18 @@ export const Header: React.FC<HeaderProps> = ({
     : 'bg-gray-400'
 
   return (
-    <header className="sticky top-0 z-40 w-full border-b border-[var(--border-color)] bg-[var(--bg-app)]/90 backdrop-blur-xl px-4 sm:px-8 py-3 transition-all shadow-sm">
-      <div className="max-w-7xl mx-auto flex items-center justify-between">
+    <header className="shrink-0 z-40 w-full border-b border-[var(--border-color)] bg-[var(--bg-app)]/90 backdrop-blur-xl px-3 sm:px-5 py-2 transition-all shadow-sm">
+      <div className="flex flex-wrap gap-2 items-center justify-between">
         {/* Brand / Logo */}
-        <div className="flex items-center gap-4">
-          <AlatusLogo size="md" showText={true} showSubtitle={true} />
+        <div className="flex flex-wrap items-center gap-2">
+          <AlatusLogo size="md" showText={true} showSubtitle={!hasPhotos} />
 
           {/* View mode toggle button if photos are loaded */}
           {hasPhotos && onToggleViewMode && (
-            <div className="hidden md:flex items-center p-1 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-color)] text-xs">
+            <div className="flex items-center p-1 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-color)] text-xs">
               <button
                 type="button"
-                onClick={onToggleViewMode}
+                onClick={()=>{if(viewMode!=='studio')onToggleViewMode()}}
                 className={`px-3 py-1 rounded-lg font-bold transition-all ${
                   viewMode === 'studio'
                     ? 'bg-[#00509E] text-white shadow-sm'
@@ -65,7 +65,7 @@ export const Header: React.FC<HeaderProps> = ({
               </button>
               <button
                 type="button"
-                onClick={onToggleViewMode}
+                onClick={()=>{if(viewMode!=='grid')onToggleViewMode()}}
                 className={`px-3 py-1 rounded-lg font-bold transition-all ${
                   viewMode === 'grid'
                     ? 'bg-[#00509E] text-white shadow-sm'
@@ -93,6 +93,7 @@ export const Header: React.FC<HeaderProps> = ({
           <button
             onClick={onToggleTheme}
             className="p-2 rounded-xl text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] border border-[var(--border-color)] transition-all hover:scale-105 active:scale-95 shadow-sm"
+            aria-label="Alternar tema"
             title={isDark ? 'Alternar para tema claro' : 'Alternar para tema escuro'}
           >
             {isDark ? <Sun className="w-4 h-4 text-[#FFC72C] transition-transform duration-300 hover:rotate-45" /> : <Moon className="w-4 h-4 text-[#1A6DC2] transition-transform duration-300 hover:-rotate-12" />}
@@ -101,6 +102,8 @@ export const Header: React.FC<HeaderProps> = ({
           {/* History Button */}
           <button
             onClick={onOpenHistory}
+            disabled={isProcessing}
+            aria-label="Histórico de lotes"
             className="relative flex items-center gap-2 text-xs font-semibold px-3 py-2 rounded-xl text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] border border-[var(--border-color)] transition-all hover:scale-[1.02] active:scale-95 shadow-sm"
             title="Histórico de lotes"
           >
@@ -116,6 +119,8 @@ export const Header: React.FC<HeaderProps> = ({
           {/* Settings Button */}
           <button
             onClick={onOpenSettings}
+            disabled={isProcessing}
+            aria-label="Configurações"
             className="flex items-center gap-2 text-xs font-semibold px-3.5 py-2 rounded-xl bg-[var(--bg-elevated)] hover:bg-[var(--color-primary)] hover:text-white text-[var(--text-primary)] border border-[var(--border-color)] hover:border-[var(--color-primary-light)] transition-all shadow-sm group hover:scale-[1.02] active:scale-95"
           >
             <Settings className="w-4 h-4 text-[#FFC72C] group-hover:rotate-90 transition-transform duration-300" />

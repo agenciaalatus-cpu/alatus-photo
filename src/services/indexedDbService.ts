@@ -26,6 +26,11 @@ interface PersistedBatchRecord {
     errorMessage?: string
     imageBlob?: Blob
     originalBlob?: Blob
+    manualEdited?: boolean
+    lastUpdated?: number
+    reviewMark?: PhotoItem['reviewMark']
+    isOnlyAnalyzed?: boolean
+    statusMessage?: string
   }>
 }
 
@@ -69,40 +74,19 @@ export class IndexedDbService {
     try {
       const db = await this.getDb()
 
-      // Convert photo items into serializable format with Blobs
-      const persistedPhotos = await Promise.all(
-        batch.photos.map(async (p) => {
-          let imageBlob: Blob | undefined = undefined
-
-          // If editedUrl or originalUrl is available, fetch the blob to store persistently
-          const urlToPersist = p.editedUrl || p.originalUrl
-          if (urlToPersist && urlToPersist.startsWith('blob:')) {
-            try {
-              const res = await fetch(urlToPersist)
-              if (res.ok) {
-                imageBlob = await res.blob()
-              }
-            } catch {
-              // Ignore blob fetch failure
-            }
-          }
-
-          return {
-            id: p.id,
-            filename: p.filename,
-            fileSize: p.fileSize,
-            mimeType: p.mimeType,
-            originalWidth: p.originalWidth,
-            originalHeight: p.originalHeight,
-            status: p.status,
-            progress: p.progress,
-            userAdjustments: p.userAdjustments,
-            analysis: p.analysis,
-            errorMessage: p.errorMessage,
-            imageBlob
-          }
-        })
-      )
+      // Persist the untouched source, not the rendered preview (which may already contain edits).
+      const persistedPhotos = batch.photos.map(p=>{
+        if(!(p.file instanceof Blob))throw new Error('Original indisponível: '+p.filename)
+        return {
+          id:p.id,filename:p.filename,fileSize:p.fileSize,mimeType:p.mimeType,
+          originalWidth:p.originalWidth,originalHeight:p.originalHeight,
+          status:p.status==='analyzing'||p.status==='editing'?'waiting':p.status,
+          progress:p.status==='analyzing'||p.status==='editing'?0:p.progress,
+          userAdjustments:p.userAdjustments,analysis:p.analysis,errorMessage:p.errorMessage,
+          originalBlob:p.file,manualEdited:p.manualEdited,lastUpdated:p.lastUpdated,
+          reviewMark:p.reviewMark,isOnlyAnalyzed:p.isOnlyAnalyzed,statusMessage:p.statusMessage
+        }
+      })
 
       const record: PersistedBatchRecord = {
         id: batch.id,
@@ -122,9 +106,10 @@ export class IndexedDbService {
 
         tx.oncomplete = () => resolve()
         tx.onerror = () => reject(tx.error)
+        tx.onabort = () => reject(tx.error ?? new Error('Operação de armazenamento interrompida'))
       })
     } catch (e) {
-      console.warn('Erro ao salvar lote no IndexedDB:', e)
+      throw e
     }
   }
 
@@ -150,17 +135,14 @@ export class IndexedDbService {
       // Reconstruct PhotoItems with fresh valid Object URLs
       return records.map((rec) => {
         const photos: PhotoItem[] = rec.photos.map((p) => {
-          let objectUrl = ''
-          if (p.imageBlob) {
-            objectUrl = URL.createObjectURL(p.imageBlob)
-          }
-
+          // Legacy imageBlob might be an edited preview. Only known originals are restorable.
+          const original=p.originalBlob ?? (p.status==='waiting'&&!p.analysis?p.imageBlob:undefined)
           return {
             id: p.id,
             filename: p.filename,
-            file: p.imageBlob ? new File([p.imageBlob], p.filename, { type: p.mimeType }) : (undefined as any),
-            originalUrl: objectUrl,
-            editedUrl: objectUrl,
+            file: original ? new File([original], p.filename, { type: p.mimeType }) : (undefined as any),
+            originalUrl: '',
+            editedUrl: undefined,
             originalWidth: p.originalWidth,
             originalHeight: p.originalHeight,
             fileSize: p.fileSize,
@@ -169,7 +151,9 @@ export class IndexedDbService {
             progress: p.progress,
             userAdjustments: p.userAdjustments,
             analysis: p.analysis,
-            errorMessage: p.errorMessage
+            errorMessage: p.errorMessage,
+            manualEdited:p.manualEdited,lastUpdated:p.lastUpdated,reviewMark:p.reviewMark,
+            isOnlyAnalyzed:p.isOnlyAnalyzed,statusMessage:p.statusMessage
           }
         })
 
