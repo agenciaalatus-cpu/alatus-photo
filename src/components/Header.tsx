@@ -83,7 +83,7 @@ export const Header: React.FC<HeaderProps> = ({
           <button
             onClick={onOpenSettings}
             className="hidden sm:flex items-center gap-2 text-xs font-semibold px-3 py-1.5 rounded-full border border-[var(--border-color)] bg-[var(--bg-elevated)] transition-all text-[var(--text-primary)]"
-            title={connectionStatus?.reason || statusText}
+            title={connectionStatus?.reason || (connectionStatus?.check ? [statusText,connectionStatus.check.model,(connectionStatus.check.latencyMs/1000).toFixed(1)+' s'].filter(Boolean).join(' · ') : statusText)}
           >
             <span className={`w-2 h-2 rounded-full ${statusColor}`} />
             <span role="status">{statusText}</span>

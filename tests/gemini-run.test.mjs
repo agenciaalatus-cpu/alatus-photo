@@ -230,3 +230,10 @@ test('provider error routing preserves quota and avoids repeated attempts for in
   }
   await assert.rejects(generateWithFallback(ai, {}), error => sanitizeInternalError(error).errorCode === 'QUOTA_EXCEEDED')
 })
+
+test('Backend informa modelo realmente selecionado após fallback; resposta não decide o modelo',async()=>{
+  const seen=[]
+  const ai={models:{async generateContent({model}){seen.push(model);if(seen.length===1)throw new Error('model unavailable');return {text:'ok',model:'not-trusted'}}}}
+  const result=await generateWithFallback(ai,{})
+  assert.equal(result.model,seen[1]);assert.equal(result.text,'ok')
+})

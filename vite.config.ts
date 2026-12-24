@@ -119,7 +119,7 @@ function geminiApiPlugin() {
               }
 
               res.setHeader('Content-Type', 'application/json')
-              res.end(JSON.stringify({ success: true, analysis: parsed }))
+              res.end(JSON.stringify({ success: true, analysis: parsed, model: response.model }))
             } catch (err: any) {
               const safe = sanitizeInternalError(err)
               res.statusCode = safe.status
@@ -182,7 +182,7 @@ function geminiApiPlugin() {
               }
 
               res.setHeader('Content-Type', 'application/json')
-              res.end(JSON.stringify({ success: true, analysis: parsed }))
+              res.end(JSON.stringify({ success: true, analysis: parsed, model: response.model }))
             } catch (err: any) {
               const safe = sanitizeInternalError(err)
               res.statusCode = safe.status

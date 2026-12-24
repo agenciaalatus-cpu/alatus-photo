@@ -1,6 +1,7 @@
 import { DEFAULT_ADJUSTMENTS, type PhotoAdjustments } from '../types/photo.ts'
 
-import { processPhotographicPixels } from './photographicEngine.ts'
+import { processCanvasBands } from './canvasBands.ts'
+import { hasPixelAdjustments, outputDimensions, verifyEncodedImage } from './exportIntegrity.ts'
 
 /** Shared, non-destructive rendering path for previews and full-size exports. */
 export class ImageEditingService {
@@ -33,15 +34,13 @@ export class ImageEditingService {
       targetHeight = Math.max(1, Math.round(srcHeight * ratio))
     }
 
-    const rotation = (adjustments.rotation || 0) * (Math.PI / 180)
+    const rotation = (Number.isFinite(adjustments.rotation) ? adjustments.rotation ?? 0 : 0) * (Math.PI / 180)
     const isRotated = Math.abs(adjustments.rotation || 0) > 0.01
 
     if (isRotated) {
-      // Calculate bounding box for rotated dimensions
-      const sin = Math.abs(Math.sin(rotation))
-      const cos = Math.abs(Math.cos(rotation))
-      targetCanvas.width = Math.round(targetWidth * cos + targetHeight * sin)
-      targetCanvas.height = Math.round(targetWidth * sin + targetHeight * cos)
+      const dimensions=outputDimensions(targetWidth,targetHeight,adjustments.rotation)
+      targetCanvas.width=dimensions.width
+      targetCanvas.height=dimensions.height
 
       ctx.imageSmoothingQuality = 'high'
       ctx.save()
@@ -58,18 +57,8 @@ export class ImageEditingService {
       ctx.drawImage(sourceImg, 0, 0, targetWidth, targetHeight)
     }
 
-    const pixelControls = [
-      adjustments.exposure, adjustments.contrast, adjustments.highlights, adjustments.shadows,
-      adjustments.whites, adjustments.blacks, adjustments.temperature, adjustments.tint,
-      adjustments.saturation, adjustments.vibrance, adjustments.sharpness, adjustments.noise_reduction
-    ]
-    if (options.drawSourceOnly || pixelControls.every(value => !Number.isFinite(value) || value === 0)) {
-      return
-    }
-
-    const imgData = ctx.getImageData(0, 0, targetCanvas.width, targetCanvas.height)
-    processPhotographicPixels(imgData.data, targetCanvas.width, targetCanvas.height, adjustments)
-    ctx.putImageData(imgData, 0, 0)
+    if (options.drawSourceOnly || !hasPixelAdjustments(adjustments)) return
+    for (const _progress of processCanvasBands(ctx,targetCanvas.width,targetCanvas.height,adjustments)) { /* synchronous previews */ }
   }
 
   /**
@@ -79,22 +68,41 @@ export class ImageEditingService {
     sourceImg: HTMLImageElement,
     adjustments: PhotoAdjustments,
     format: 'image/jpeg' | 'image/png' | 'image/webp' = 'image/jpeg',
-    quality: number = 0.9
+    quality: number = 0.9,
+    options: { signal?: AbortSignal; onProgress?: (fraction:number)=>void } = {}
   ): Promise<Blob> {
     const canvas = document.createElement('canvas')
-    // Full resolution
-    this.renderToCanvas(sourceImg, canvas, adjustments)
-
-    return new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob(
-        (blob) => {
-          if (blob && blob.type === format) resolve(blob)
-          else reject(new Error('Não foi possível exportar a imagem no formato solicitado'))
-        },
-        format,
-        quality
-      )
-    })
+    const { signal, onProgress } = options
+    const expected=outputDimensions(sourceImg.naturalWidth||sourceImg.width,sourceImg.naturalHeight||sourceImg.height,adjustments.rotation)
+    try {
+      signal?.throwIfAborted()
+      this.renderToCanvas(sourceImg, canvas, adjustments, {drawSourceOnly:true})
+      if(canvas.width!==expected.width||canvas.height!==expected.height)throw new Error('A resolução de saída não corresponde ao original e à rotação.')
+      if(hasPixelAdjustments(adjustments)){
+        const ctx=canvas.getContext('2d',{willReadFrequently:true})
+        if(!ctx)throw new Error('Canvas indisponível na exportação.')
+        for(const fraction of processCanvasBands(ctx,canvas.width,canvas.height,adjustments)){
+          onProgress?.(fraction*.82)
+          // Let rendering, progress and cancellation run between bands.
+          await new Promise<void>(resolve=>setTimeout(resolve,0))
+          signal?.throwIfAborted()
+        }
+      }
+      onProgress?.(.86)
+      signal?.throwIfAborted()
+      const blob=await new Promise<Blob>((resolve,reject)=>{
+        canvas.toBlob(value=>value?resolve(value):reject(new Error('Não foi possível codificar a fotografia. A resolução pode exceder o limite do navegador.')),format,quality)
+      })
+      signal?.throwIfAborted()
+      onProgress?.(.94)
+      await verifyEncodedImage(blob,format,expected)
+      signal?.throwIfAborted()
+      onProgress?.(1)
+      return blob
+    } finally {
+      // Release full-resolution backing store as soon as possible.
+      canvas.width=0;canvas.height=0
+    }
   }
 
   /**

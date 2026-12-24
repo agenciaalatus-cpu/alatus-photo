@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut, RotateCcw, RotateCw, Undo2, Redo2, Sliders, Download, Copy, Check, Flag, X, Sparkles, Loader2, Keyboard, Trash2, Sun, Palette, Aperture } from 'lucide-react'
 import type { AIAnalysisResult, PhotoAdjustments, PhotoItem } from '../types/photo'
 import { DEFAULT_ADJUSTMENTS, SAFE_BOUNDS } from '../types/photo'
@@ -6,6 +6,7 @@ import { ImageEditingService } from '../services/imageEditingService'
 import { ADJUSTMENT_GROUPS, buildHistogram, getReview, isReady, type AdjustmentGroup } from '../services/workspaceFlow'
 import { WorkspaceToolbar, type WorkspaceActions, buttonClass, primaryClass } from './WorkspaceToolbar'
 import { PhotoStatus, AnalysisOrigin, ReviewMarkBadge } from './PhotoStatus'
+import { samplePhotoPixels } from '../services/photoDiagnostics'
 import { Histogram, type HistogramData } from './Histogram'
 import { SyncAdjustmentsDialog } from './SyncAdjustmentsDialog'
 
@@ -73,6 +74,10 @@ export function StudioEditor(props:StudioEditorProps) {
   const filmRef=useRef<HTMLDivElement>(null)
   const index=photos.findIndex(p=>p.id===photo.id)
   const canSplit=Math.abs(adjustments.rotation||0)<.01&&!adjustments.crop
+  const originalHistogram=useMemo(()=>{
+    if(source?.id!==photo.id)return null
+    try{return buildHistogram(samplePhotoPixels(source.img,180))}catch{return null}
+  },[source,photo.id])
   const effective:CompareMode=hold?'original':mode==='split'&&!canSplit?'edited':mode
   const busy=isProcessing
   const activePreview=rendered?.id===photo.id
@@ -192,7 +197,7 @@ export function StudioEditor(props:StudioEditorProps) {
       {mobilePanel&&<button className="fixed inset-0 z-40 lg:hidden bg-black/55" onClick={()=>setMobilePanel(false)} aria-label="Fechar ajustes"/>}
       <aside className={'w-full max-w-[360px] lg:w-[320px] xl:w-[350px] shrink-0 bg-[var(--bg-surface)] border-l border-[var(--border-color)] flex flex-col min-h-0 '+(mobilePanel?'fixed right-0 inset-y-0 z-50 shadow-xl lg:static lg:z-auto':'hidden lg:flex')}>
         <div className="px-3 py-2 border-b border-[var(--border-color)] flex items-center justify-between gap-2"><div><h2 className="text-sm font-bold">Revelação</h2><AnalysisOrigin photo={photo}/></div><button className={buttonClass+' !px-2 lg:hidden'} aria-label="Fechar ajustes" onClick={()=>setMobilePanel(false)}><X className="w-4 h-4"/></button><button disabled={busy||photos.length<2} className={buttonClass} onClick={()=>setShowSync(true)} title="Copiar grupos de ajustes"><Copy className="w-3.5 h-3.5"/>Sincronizar</button></div>
-        <Histogram data={activePreview?rendered.histogram:null}/>
+        <Histogram data={activePreview?rendered.histogram:null} original={canSplit?originalHistogram:null}/>
         <div role="tablist" aria-label="Grupos de edição" className="flex border-b border-[var(--border-color)] shrink-0">{tabs.map(([key,label,Icon])=><button key={key} role="tab" aria-selected={tab===key} onClick={()=>setTab(key)} className={'flex-1 flex flex-col items-center gap-1 py-2 text-[11px] font-medium border-b-2 '+(tab===key?'text-[var(--text-primary)] border-[#FFC72C]':'text-[var(--text-secondary)] border-transparent hover:bg-[var(--bg-elevated)]')}><Icon className="w-4 h-4"/>{label}</button>)}</div>
         <div role="tabpanel" className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4">
           {tab!=='analysis'&&<>
@@ -201,7 +206,7 @@ export function StudioEditor(props:StudioEditorProps) {
             {tab==='geometry'&&<div className="flex gap-2"><button className={buttonClass+' flex-1'} disabled={busy} onClick={()=>update('rotation',(((adjustments.rotation??0)-90+180)%360+360)%360-180)}><RotateCcw className="w-4 h-4"/>-90°</button><button className={buttonClass+' flex-1'} disabled={busy} onClick={()=>update('rotation',(((adjustments.rotation??0)+90+180)%360+360)%360-180)}><RotateCw className="w-4 h-4"/>+90°</button></div>}
           </>}
           {tab==='analysis'&&<div className="space-y-4">
-            {photo.analysis?<div className="rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-color)] p-3 space-y-2 text-xs"><AnalysisOrigin photo={photo}/><p className="text-[var(--text-primary)] leading-relaxed">{photo.analysis.reasoning_summary}</p>{photo.analysis.harmonized&&<p className="text-emerald-500 flex gap-1"><Check className="w-3.5 h-3.5"/>Harmonização aplicada</p>}</div>:<p className="text-xs text-[var(--text-secondary)]">Ainda sem diagnóstico. Você pode editar manualmente ou iniciar a análise.</p>}
+            {photo.analysis?<div className="rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-color)] p-3 space-y-2 text-xs"><AnalysisOrigin photo={photo}/>{!photo.analysis.simulated&&photo.analysis.geminiModel&&<p className="text-[var(--text-secondary)] text-[10px] break-all">Modelo: {photo.analysis.geminiModel}</p>}<p className="text-[var(--text-primary)] leading-relaxed">{photo.analysis.reasoning_summary}</p>{photo.analysis.harmonized&&<p className="text-emerald-500 flex gap-1"><Check className="w-3.5 h-3.5"/>Harmonização aplicada</p>}</div>:<p className="text-xs text-[var(--text-secondary)]">Ainda sem diagnóstico. Você pode editar manualmente ou iniciar a análise.</p>}
             {photo.status==='error'&&<div className="p-3 rounded-lg border border-rose-500/30 bg-rose-500/10 text-xs space-y-2"><p className="text-rose-400">{photo.errorMessage||'Falha na análise'}</p><button disabled={busy} className={buttonClass} onClick={()=>props.onRetryPhoto(photo.id)}>Tentar novamente</button></div>}
             <label className="block text-xs font-semibold">Refinar com instrução<textarea rows={3} value={prompt} disabled={busy} onChange={e=>setPrompt(e.target.value)} placeholder="Ex.: preserve as luzes do palco e reduza o amarelo" className="block w-full mt-2 p-2.5 resize-y text-xs rounded-lg bg-[var(--bg-app)] border border-[var(--border-color)]"/></label>
             <button className={primaryClass+' w-full'} disabled={busy||reanalyzing||!prompt.trim()} onClick={reanalyze}>{reanalyzing?<Loader2 className="w-4 h-4 animate-spin"/>:<Sparkles className="w-4 h-4"/>}Reanalisar foto</button>
