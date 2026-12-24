@@ -247,3 +247,31 @@ input[type="range"]::-webkit-slider-thumb:hover {
 input[type="checkbox"] { accent-color: #1A6DC2; width: 15px; height: 15px; }
 button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible, [tabindex]:focus-visible { outline: 2px solid #FFC72C; outline-offset: 2px; }
 summary::-webkit-details-marker { display: none; }
+
+/* Resizable photographic workspace: a generous hit target, clear grip, and
+   continuous preview. Use container width, not screen width, for control grids. */
+.studio-adjustments { container-type: inline-size; }
+.studio-control-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+@container (min-width: 580px) {
+  .studio-control-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 24px; }
+}
+.studio-control-scroll { scrollbar-gutter: stable; scrollbar-color: var(--text-muted) var(--bg-surface); }
+.studio-resize-handle { color: var(--text-secondary); background: var(--bg-elevated); z-index: 10; }
+.studio-resize-handle:hover, .studio-resize-handle:focus-visible, .studio-resize-handle.is-dragging {
+  background: #FFC72C; color: #10151c; outline-offset: -2px;
+}
+.studio-resize-handle.is-disabled { opacity: .45; cursor: default; }
+.studio-range {
+  appearance: none; -webkit-appearance: none; background: transparent;
+  height: 30px; margin: 0; cursor: ew-resize; display: block;
+}
+.studio-range::-webkit-slider-runnable-track { height: 6px; border-radius: 4px; background: var(--bg-elevated); border: 1px solid var(--border-color); }
+.studio-range::-moz-range-track { height: 6px; border-radius: 4px; background: var(--bg-elevated); border: 1px solid var(--border-color); }
+.studio-range::-webkit-slider-thumb { appearance: none; -webkit-appearance: none; height: 19px; width: 19px; margin-top: -7px; border-radius: 50%; background: #FFC72C; border: 2px solid #4b3d13; }
+.studio-range::-moz-range-thumb { height: 17px; width: 17px; border-radius: 50%; background: #FFC72C; border: 2px solid #4b3d13; }
+.studio-range:disabled { cursor: not-allowed; opacity: .5; }
+.studio-details-summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.studio-details-summary::after { content: '＋'; font-size: 16px; color: var(--text-secondary); }
+details[open] > .studio-details-summary::after { content: '−'; }
+.studio-dock-compact { overflow-y: auto; }
+.studio-dock-compact .studio-control-scroll { flex: none; overflow: visible; }

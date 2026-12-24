@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut, RotateCcw, RotateCw, Undo2, Redo2, Sliders, Download, Copy, Check, Flag, X, Sparkles, Loader2, Keyboard, Trash2, Sun, Palette, Aperture, CircleDashed } from 'lucide-react'
+import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut, RotateCcw, RotateCw, Undo2, Redo2, Download, Copy, Check, Flag, X, Sparkles, Loader2, Keyboard, Trash2, Sun, Palette, Aperture, CircleDashed, ChevronDown, ChevronUp, PanelRightClose, PanelRightOpen, Maximize2, Columns2 } from 'lucide-react'
 import type { AIAnalysisResult, PhotoAdjustments, PhotoItem } from '../types/photo'
 import { DEFAULT_ADJUSTMENTS, SAFE_BOUNDS } from '../types/photo'
 import { ImageEditingService } from '../services/imageEditingService'
@@ -13,6 +13,8 @@ import { normalizeMasks, suggestTonalMasks } from '../services/localMasks'
 import { renderMaskOverlay } from '../services/maskOverlay'
 import type { LocalMask } from '../types/photo'
 import { SyncAdjustmentsDialog } from './SyncAdjustmentsDialog'
+import { StudioResizeHandle } from './StudioResizeHandle'
+import { DEFAULT_STUDIO_LAYOUT,loadStudioLayout,saveStudioLayout,getPanelWidthBounds,getFilmHeightBounds,getMobilePanelBounds,clampLayoutSize,type StudioLayoutPreferences } from '../services/studioLayout'
 
 type Tab='light'|'color'|'detail'|'geometry'|'analysis'|'masks'
 type CompareMode='edited'|'split'|'original'
@@ -41,16 +43,16 @@ function AdjustmentControl({name,value,disabled,onChange}: {name:NumericKey;valu
   const [draft,setDraft]=useState<string|null>(null)
   const shown=name==='exposure'?value.toFixed(2):String(Math.round(value*10)/10)
   const commit=()=>{if(draft!==null){const n=Number(draft.replace(',','.'));if(draft.trim()&&Number.isFinite(n))onChange(Math.max(bounds.min,Math.min(bounds.max,n)))}setDraft(null)}
-  return <div className="space-y-2">
+  return <div className="min-w-0 space-y-2">
     <div className="flex items-center justify-between gap-2">
-      <label htmlFor={'adj-'+name} className="text-xs font-medium text-[var(--text-primary)]">{controlLabels[name]}</label>
+      <label htmlFor={'adj-'+name} className="text-sm font-medium text-[var(--text-primary)]">{controlLabels[name]}</label>
       <div className="flex items-center gap-1">
-        <input aria-label={controlLabels[name]+' valor'} inputMode="decimal" value={draft??shown} disabled={disabled} onFocus={()=>setDraft(shown)} onChange={e=>setDraft(e.target.value)} onBlur={commit} onKeyDown={e=>{if(e.key==='Enter')e.currentTarget.blur();if(e.key==='Escape'){setDraft(null);e.preventDefault()}}} className="w-[60px] rounded-md border border-[var(--border-color)] bg-[var(--bg-app)] text-[11px] font-mono text-right px-1.5 py-1"/>
-        {bounds.unit&&<span className="w-4 text-[10px] text-[var(--text-secondary)]">{bounds.unit}</span>}
-        <button aria-label={'Zerar '+controlLabels[name]} title="Zerar" disabled={disabled||value===0} onClick={()=>onChange(0)} className="p-1 rounded text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] disabled:opacity-30"><RotateCcw className="w-3 h-3"/></button>
+        <input aria-label={controlLabels[name]+' valor'} inputMode="decimal" value={draft??shown} disabled={disabled} onFocus={()=>setDraft(shown)} onChange={e=>setDraft(e.target.value)} onBlur={commit} onKeyDown={e=>{if(e.key==='Enter')e.currentTarget.blur();if(e.key==='Escape'){setDraft(null);e.preventDefault()}}} className="w-[74px] rounded-md border border-[var(--border-color)] bg-[var(--bg-app)] text-sm font-mono text-right px-2 py-1.5"/>
+        {bounds.unit&&<span className="min-w-4 text-xs text-[var(--text-secondary)]">{bounds.unit}</span>}
+        <button aria-label={'Zerar '+controlLabels[name]} title="Zerar" disabled={disabled||value===0} onClick={()=>onChange(0)} className="p-2 rounded text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] disabled:opacity-30"><RotateCcw className="w-4 h-4"/></button>
       </div>
     </div>
-    <input id={'adj-'+name} type="range" min={bounds.min} max={bounds.max} step={bounds.step} value={value} disabled={disabled} onChange={e=>onChange(Number(e.target.value))} className="w-full phase3-range"/>
+    <input id={'adj-'+name} type="range" min={bounds.min} max={bounds.max} step={bounds.step} value={value} disabled={disabled} onChange={e=>onChange(Number(e.target.value))} className="w-full studio-range"/>
   </div>
 }
 
@@ -73,13 +75,51 @@ export function StudioEditor(props:StudioEditorProps) {
   const [zoom,setZoom]=useState(1)
   const [hold,setHold]=useState(false)
   const [mobilePanel,setMobilePanel]=useState(false)
+  const [layout,setLayout]=useState<StudioLayoutPreferences>(()=>{try{return loadStudioLayout(typeof window!=='undefined'?window.localStorage:undefined)}catch{return {...DEFAULT_STUDIO_LAYOUT}}})
+  const [workspaceSize,setWorkspaceSize]=useState({width:1280,height:640})
+  const workspaceRef=useRef<HTMLDivElement>(null)
+  const stageRef=useRef<HTMLDivElement>(null)
+  const [stageHeight,setStageHeight]=useState(490)
+  const [panelHidden,setPanelHidden]=useState(false)
+  const [resizing,setResizing]=useState(false)
+  const desktop=workspaceSize.width>=1024
+  const panelVisible=desktop?!panelHidden:mobilePanel
+  const panelWidthBounds=getPanelWidthBounds(workspaceSize.width)
+  const panelWidth=clampLayoutSize(layout.panelWidth,panelWidthBounds)
+  const filmBounds=getFilmHeightBounds(workspaceSize.height)
+  const filmHeight=clampLayoutSize(layout.filmHeight,filmBounds)
+  const filmVisible=!layout.filmCollapsed&&filmHeight>=80
+  const dockBounds=getMobilePanelBounds(stageHeight)
+  const dockHeight=clampLayoutSize(layout.mobilePanelHeight,dockBounds)
+  const resize=(key:'panelWidth'|'filmHeight'|'mobilePanelHeight',value:number)=>setLayout(l=>({...l,[key]:value}))
+  const patchLayout=(value:Partial<StudioLayoutPreferences>)=>setLayout(l=>({...l,...value}))
+  const togglePanel=()=>{setResizing(false);if(desktop)setPanelHidden(v=>!v);else setMobilePanel(v=>!v)}
+  const resetLayout=()=>{setResizing(false);setLayout({...DEFAULT_STUDIO_LAYOUT});setPanelHidden(false);if(!desktop)setMobilePanel(true)}
+  useEffect(()=>{
+    const workspace=workspaceRef.current,stage=stageRef.current
+    if(!workspace||!stage)return
+    const observer=new ResizeObserver(entries=>{
+      for(const entry of entries){
+        const {width,height}=entry.contentRect
+        if(entry.target===workspace)setWorkspaceSize({width,height})
+        else if(entry.target===stage)setStageHeight(height)
+      }
+    })
+    observer.observe(workspace);observer.observe(stage)
+    return()=>observer.disconnect()
+  },[])
+  useEffect(()=>{
+    // Store a settled preference, not every pointer motion during a drag.
+    if(resizing)return
+    try{saveStudioLayout(window.localStorage,layout)}catch{/* localStorage can be blocked */}
+  },[layout,resizing])
   const [showSync,setShowSync]=useState(false)
   const [shortcuts,setShortcuts]=useState(false)
   const [prompt,setPrompt]=useState('')
   const [reanalyzing,setReanalyzing]=useState(false)
   const [analysisError,setAnalysisError]=useState('')
   const [source,setSource]=useState<{id:string;img:HTMLImageElement}|null>(null)
-  const [rendered,setRendered]=useState<{id:string;width:number;height:number;histogram:HistogramData}|null>(null)
+  const [rendered,setRendered]=useState<{id:string;width:number;height:number;histogram:HistogramData;adjustments:PhotoAdjustments}|null>(null)
   const [loadError,setLoadError]=useState('')
   const [size,setSize]=useState({width:640,height:480})
   const canvasRef=useRef<HTMLCanvasElement>(null)
@@ -95,6 +135,7 @@ export function StudioEditor(props:StudioEditorProps) {
   const effective:CompareMode=hold?'original':mode==='split'&&!canSplit?'edited':mode
   const busy=isProcessing
   const activePreview=rendered?.id===photo.id
+  const previewUpdating=activePreview&&rendered.adjustments!==adjustments
   const original=effective==='original'
   const maskVisible=tab==='masks'&&Boolean(activeMask)&&showMask&&(original||canSplit)&&!hold
   const width=original?photo.originalWidth:activePreview?rendered.width:photo.originalWidth
@@ -123,7 +164,7 @@ export function StudioEditor(props:StudioEditorProps) {
         sample.width=Math.max(1,Math.round(canvas.width*scale));sample.height=Math.max(1,Math.round(canvas.height*scale))
         const ctx=sample.getContext('2d',{willReadFrequently:true})!
         ctx.drawImage(canvas,0,0,sample.width,sample.height)
-        setRendered({id:photo.id,width:canvas.width,height:canvas.height,histogram:buildHistogram(ctx.getImageData(0,0,sample.width,sample.height).data)})
+        setRendered({id:photo.id,width:canvas.width,height:canvas.height,adjustments,histogram:buildHistogram(ctx.getImageData(0,0,sample.width,sample.height).data)});setLoadError('')
       } catch {setLoadError('Não foi possível renderizar a prévia.')}
     })
     return()=>cancelAnimationFrame(token)
@@ -138,7 +179,7 @@ export function StudioEditor(props:StudioEditorProps) {
     setHold(false);setPrompt('');setAnalysisError('');setMaskId('');setRegionIndex(0);setPositioning(false)
   },[photo.id])
   useEffect(()=>{
-    const editTarget=(target:EventTarget|null)=>target instanceof HTMLElement && Boolean(target.closest('input, textarea, select, button, [contenteditable], dialog'))
+    const editTarget=(target:EventTarget|null)=>target instanceof HTMLElement && Boolean(target.closest('input, textarea, select, button, [contenteditable], dialog, [role=separator], [role=slider]'))
     const down=(event:KeyboardEvent)=>{
       if(!props.keyboardEnabled||showSync||shortcuts||editTarget(event.target))return
       const key=event.key.toLowerCase()
@@ -157,7 +198,7 @@ export function StudioEditor(props:StudioEditorProps) {
     window.addEventListener('keydown',down);window.addEventListener('keyup',up);window.addEventListener('blur',blur)
     return()=>{window.removeEventListener('keydown',down);window.removeEventListener('keyup',up);window.removeEventListener('blur',blur)}
   },[props.keyboardEnabled,showSync,shortcuts,photo,index,photos,busy,props.onUndo,props.onRedo,props.onReview])
-  const update=(key:NumericKey,value:number)=>props.onUpdatePhotoAdjustments(photo.id,{...adjustments,[key]:value},undefined,key)
+  const update=(key:NumericKey,value:number)=>{setMode(v=>v==='original'?'edited':v);setHold(false);props.onUpdatePhotoAdjustments(photo.id,{...adjustments,[key]:value},undefined,key)}
   const reanalyze=async()=>{
     if(!prompt.trim()||busy||reanalyzing)return
     setReanalyzing(true);setAnalysisError('')
@@ -171,7 +212,8 @@ export function StudioEditor(props:StudioEditorProps) {
   }
   return <div className="flex flex-col flex-1 min-h-0 overflow-hidden bg-[var(--bg-app)]">
     <WorkspaceToolbar {...props}/>
-    <div className="flex-1 min-h-0 flex relative overflow-hidden">
+    <div ref={workspaceRef} className="flex flex-col flex-1 min-h-0 overflow-hidden">
+    <div ref={stageRef} className={'flex-1 min-h-0 flex relative overflow-hidden '+(desktop?'flex-row':'flex-col')+(resizing?' select-none':'')}>
       <section className="min-w-0 flex-1 flex flex-col min-h-0 bg-[#10151c]">
         <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-[var(--bg-surface)] border-b border-[var(--border-color)] shrink-0">
           <div className="flex items-center gap-2 min-w-0 flex-1">
@@ -183,7 +225,7 @@ export function StudioEditor(props:StudioEditorProps) {
           <div className="flex items-center gap-1">
             <button className={buttonClass+' !px-2'} aria-label="Desfazer último ajuste" title="Desfazer (Ctrl+Z)" onClick={props.onUndo} disabled={busy||!props.canUndo}><Undo2 className="w-4 h-4"/></button>
             <button className={buttonClass+' !px-2'} aria-label="Refazer último ajuste" title="Refazer (Ctrl+Shift+Z)" onClick={props.onRedo} disabled={busy||!props.canRedo}><Redo2 className="w-4 h-4"/></button>
-            <button className={buttonClass+' !px-2 lg:hidden'} onClick={()=>setMobilePanel(v=>!v)} aria-label="Ajustes"><Sliders className="w-4 h-4"/>Ajustes</button>
+            <button className={buttonClass+' !px-2'} onClick={togglePanel} aria-pressed={panelVisible} title={panelVisible?'Recolher painel de ajustes':'Abrir painel de ajustes'} aria-label={panelVisible?'Recolher painel de ajustes':'Abrir painel de ajustes'}>{panelVisible?<PanelRightClose className="w-4 h-4"/>:<PanelRightOpen className="w-4 h-4"/>}<span className="hidden sm:inline">Ajustes</span></button>
           </div>
         </div>
         <div ref={viewportRef} className="relative flex-1 min-h-0 overflow-auto" style={{scrollbarColor:'#394653 #10151c'}}>
@@ -206,6 +248,7 @@ export function StudioEditor(props:StudioEditorProps) {
             </div>
           </div>
           {(!activePreview&&!loadError)&&<div className="absolute inset-0 grid place-items-center pointer-events-none"><span className="bg-black/70 rounded-lg px-3 py-2 text-white text-xs flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin"/>Carregando prévia</span></div>}
+          {previewUpdating&&!loadError&&effective!=='original'&&<div role="status" className="absolute top-2 right-2 bg-black/65 text-white rounded-md px-2 py-1 text-[11px] pointer-events-none">Atualizando prévia…</div>}
           {loadError&&<div className="absolute inset-0 grid place-items-center"><span className="bg-black/75 px-4 py-3 rounded-lg text-white text-sm">{loadError}</span></div>}
         </div>
         <div className="shrink-0 border-t border-[var(--border-color)] bg-[var(--bg-surface)] flex flex-wrap items-center justify-between gap-2 px-3 py-2">
@@ -221,20 +264,29 @@ export function StudioEditor(props:StudioEditorProps) {
         </div>
         {shortcuts&&<div role="dialog" aria-label="Atalhos de teclado" className="absolute bottom-16 left-3 z-40 max-w-xs rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] shadow-xl p-4 text-xs"><div className="flex justify-between items-center mb-2"><b>Atalhos</b><button onClick={()=>setShortcuts(false)} aria-label="Fechar atalhos"><X className="w-4 h-4"/></button></div><p className="leading-relaxed text-[var(--text-secondary)]">← → Navegar · Espaço: manter original · Z: zoom · P: aprovar · R: revisar · Ctrl+Z: desfazer · Ctrl+Shift+Z: refazer.</p></div>}
       </section>
-      {mobilePanel&&<button className="fixed inset-0 z-40 lg:hidden bg-black/55" onClick={()=>setMobilePanel(false)} aria-label="Fechar ajustes"/>}
-      <aside className={'w-full max-w-[360px] lg:w-[320px] xl:w-[350px] shrink-0 bg-[var(--bg-surface)] border-l border-[var(--border-color)] flex flex-col min-h-0 '+(mobilePanel?'fixed right-0 inset-y-0 z-50 shadow-xl lg:static lg:z-auto':'hidden lg:flex')}>
-        <div className="px-3 py-2 border-b border-[var(--border-color)] flex items-center justify-between gap-2"><div><h2 className="text-sm font-bold">Revelação</h2><AnalysisOrigin photo={photo}/></div><button className={buttonClass+' !px-2 lg:hidden'} aria-label="Fechar ajustes" onClick={()=>setMobilePanel(false)}><X className="w-4 h-4"/></button><button disabled={busy||photos.length<2} className={buttonClass} onClick={()=>setShowSync(true)} title="Copiar grupos de ajustes"><Copy className="w-3.5 h-3.5"/>Sincronizar</button></div>
-        <Histogram data={activePreview?rendered.histogram:null} original={canSplit?originalHistogram:null}/>
-        <div role="tablist" aria-label="Grupos de edição" className="flex border-b border-[var(--border-color)] shrink-0 overflow-x-auto">{tabs.map(([key,label,Icon])=><button key={key} role="tab" aria-selected={tab===key} onClick={()=>{setTab(key);setPositioning(false);if(key==='masks')setMode(canSplit?'edited':'original')}} className={'flex-1 min-w-[45px] flex flex-col items-center gap-1 py-2 text-[10px] font-medium border-b-2 '+(tab===key?'text-[var(--text-primary)] border-[#FFC72C]':'text-[var(--text-secondary)] border-transparent hover:bg-[var(--bg-elevated)]')}><Icon className="w-4 h-4"/>{label}</button>)}</div>
-        <div role="tabpanel" className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4">
+      {panelVisible&&(desktop?<StudioResizeHandle orientation="vertical" controls="studio-adjustments" label="Largura do painel de ajustes" value={panelWidth} bounds={panelWidthBounds} defaultSize={DEFAULT_STUDIO_LAYOUT.panelWidth} onResize={v=>resize('panelWidth',v)} onDragging={setResizing}/>:dockHeight>0&&<StudioResizeHandle orientation="horizontal" controls="studio-adjustments" label="Altura do painel de ajustes" value={dockHeight} bounds={dockBounds} defaultSize={DEFAULT_STUDIO_LAYOUT.mobilePanelHeight} onResize={v=>resize('mobilePanelHeight',v)} onDragging={setResizing}/>)}
+      {panelVisible&&(!desktop?dockHeight>0:true)&&<aside id="studio-adjustments" aria-label="Painel de ajustes" className={'studio-adjustments shrink-0 bg-[var(--bg-surface)] flex flex-col min-h-0 overflow-hidden '+(desktop?'border-l border-[var(--border-color)]':'border-t border-[var(--border-color)] w-full')+(!desktop&&dockHeight<280?' studio-dock-compact':'')} style={desktop?{width:panelWidth}:{height:dockHeight}}>
+        <div className="px-3 py-2 border-b border-[var(--border-color)] flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="min-w-0"><h2 className="text-sm font-bold">Revelação</h2><AnalysisOrigin photo={photo}/></div>
+          <div className="flex gap-1 items-center">
+            <button className={buttonClass+' !px-2'} aria-pressed={layout.filmCollapsed&&!layout.histogramOpen} onClick={()=>patchLayout({filmCollapsed:!layout.filmCollapsed,histogramOpen:false})} title={layout.filmCollapsed?'Mostrar miniaturas':'Ampliar área vertical (ocultar miniaturas e histograma)'} aria-label={layout.filmCollapsed?'Mostrar miniaturas':'Ampliar área vertical'}><Maximize2 className="w-4 h-4"/></button>
+            <button className={buttonClass+' !px-2'} onClick={resetLayout} aria-label="Restaurar tamanho do espaço de trabalho" title="Restaurar tamanho do espaço de trabalho"><Columns2 className="w-4 h-4"/></button>
+            <button disabled={busy||photos.length<2} className={buttonClass+' !px-2'} onClick={()=>setShowSync(true)} title="Copiar grupos de ajustes"><Copy className="w-4 h-4"/><span className="hidden sm:inline">Sincronizar</span></button>
+            <button className={buttonClass+' !px-2'} aria-label="Recolher painel de ajustes" title="Recolher painel" onClick={togglePanel}><X className="w-4 h-4"/></button>
+          </div>
+        </div>
+        <button type="button" aria-expanded={layout.histogramOpen} onClick={()=>patchLayout({histogramOpen:!layout.histogramOpen})} className="flex justify-between gap-2 items-center px-4 py-2 text-xs font-medium border-b border-[var(--border-color)] hover:bg-[var(--bg-elevated)] shrink-0"><span>Histograma RGB</span>{layout.histogramOpen?<ChevronUp className="w-4 h-4"/>:<ChevronDown className="w-4 h-4"/>}</button>
+        {layout.histogramOpen&&<div className="shrink-0 max-h-[28%] overflow-auto"><Histogram data={activePreview?rendered.histogram:null} original={canSplit?originalHistogram:null}/></div>}
+        <div role="tablist" aria-label="Grupos de edição" className="flex border-b border-[var(--border-color)] shrink-0 overflow-x-auto">{tabs.map(([key,label,Icon])=><button key={key} role="tab" aria-selected={tab===key} onClick={()=>{setTab(key);setPositioning(false);if(key==='masks')setMode(canSplit?'edited':'original')}} className={'flex-1 min-w-[52px] flex flex-col items-center gap-1 py-2.5 text-xs font-medium border-b-2 '+(tab===key?'text-[var(--text-primary)] border-[#FFC72C]':'text-[var(--text-secondary)] border-transparent hover:bg-[var(--bg-elevated)]')}><Icon className="w-4.5 h-4.5"/>{label}</button>)}</div>
+        <div role="tabpanel" className="studio-control-scroll flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-4">
           {tab!=='analysis'&&tab!=='masks'&&<>
-            <h3 className="text-xs font-semibold text-[var(--text-secondary)]">{ADJUSTMENT_GROUPS[tab].label}</h3>
-            {tabKeys[tab].map(key=><AdjustmentControl key={photo.id+key} name={key} value={adjustments[key]??0} disabled={busy} onChange={n=>update(key,n)}/>)}
+            <h3 className="text-sm font-semibold text-[var(--text-secondary)]">{ADJUSTMENT_GROUPS[tab].label}</h3>
+            <div className="studio-control-grid">{tabKeys[tab].map(key=><AdjustmentControl key={photo.id+key} name={key} value={adjustments[key]??0} disabled={busy} onChange={n=>update(key,n)}/>)}</div>
             {tab==='geometry'&&<div className="flex gap-2"><button className={buttonClass+' flex-1'} disabled={busy} onClick={()=>update('rotation',(((adjustments.rotation??0)-90+180)%360+360)%360-180)}><RotateCcw className="w-4 h-4"/>-90°</button><button className={buttonClass+' flex-1'} disabled={busy} onClick={()=>update('rotation',(((adjustments.rotation??0)+90+180)%360+360)%360-180)}><RotateCw className="w-4 h-4"/>+90°</button></div>}
           </>}
           {tab==='masks'&&<MaskPanel masks={masks} suggestions={suggestions} tonalSuggestions={tonalSuggestions} active={activeMask} regionIndex={regionIndex} shown={showMask} busy={busy} positioning={positioning}
             onSelect={id=>{setMaskId(id);setRegionIndex(0);setShowMask(true);setPositioning(false);setMode(canSplit?'edited':'original')}}
-            onRegion={i=>{setRegionIndex(i);setShowMask(true)}} onShow={v=>{setShowMask(v);if(v&&!canSplit)setMode('original')}}
+            onRegion={i=>{setRegionIndex(i);setShowMask(true)}} onShow={v=>{setShowMask(v);if(v&&!canSplit)setMode('original');if(!v){setMode(m=>m==='original'?'edited':m);setHold(false)}}}
             onPosition={()=>{setPositioning(v=>!v);setMode(canSplit?'edited':'original');setShowMask(true);setMobilePanel(false)}}
             onChange={changeMasks}/>}
           {tab==='analysis'&&<div className="space-y-4">
@@ -245,15 +297,16 @@ export function StudioEditor(props:StudioEditorProps) {
             {analysisError&&<p role="alert" className="text-xs text-rose-400">{analysisError}</p>}
           </div>}
         </div>
-        <div className="px-3 py-2 border-t border-[var(--border-color)] bg-[var(--bg-subtle)] flex gap-2">
+        <div className="studio-panel-footer px-3 py-2 border-t border-[var(--border-color)] bg-[var(--bg-subtle)] flex gap-2 shrink-0">
           <button className={buttonClass+' flex-1'} disabled={busy} title="Restaurar todos os ajustes, incluindo máscaras" onClick={()=>props.onUpdatePhotoAdjustments(photo.id,{...DEFAULT_ADJUSTMENTS})}><RotateCcw className="w-3.5 h-3.5"/>Restaurar</button>
           <button className={buttonClass+' flex-1'} disabled={busy||!photo.analysis} onClick={()=>photo.analysis&&props.onUpdatePhotoAdjustments(photo.id,{...photo.analysis.recommended_edit,masks:adjustments.masks})}><Sparkles className="w-3.5 h-3.5"/>Revelação IA</button>
         </div>
-      </aside>
+      </aside>}
     </div>
-    <div className="shrink-0 bg-[var(--bg-surface)] border-t border-[var(--border-color)]">
-      <div className="flex flex-wrap justify-between items-center gap-1.5 px-3 py-1.5">
-        <div className="flex items-center gap-3 text-xs"><label className="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" checked={props.selection.has(photo.id)} onChange={e=>props.onToggleSelection([photo.id],e.target.checked)}/>Selecionar foto</label><button className="hidden sm:inline text-[var(--text-secondary)] hover:underline" onClick={()=>props.onToggleSelection(photos.map(p=>p.id),true)}>Selecionar todas</button></div>
+    {filmVisible&&<StudioResizeHandle orientation="horizontal" controls="studio-filmstrip" label="Altura das miniaturas — arraste para baixo para ampliar a edição" value={filmHeight} bounds={filmBounds} defaultSize={DEFAULT_STUDIO_LAYOUT.filmHeight} onResize={v=>resize('filmHeight',v)} onDragging={setResizing}/>}
+    <div id="studio-filmstrip" className="shrink-0 min-h-0 flex flex-col bg-[var(--bg-surface)] border-t border-[var(--border-color)] overflow-hidden" style={filmVisible?{height:filmHeight}:undefined}>
+      <div className="flex flex-wrap justify-between items-center gap-1.5 px-3 py-1.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 text-xs"><button className={buttonClass+' !min-h-7 !py-1 !px-2'} aria-expanded={filmVisible} aria-label={filmVisible?'Recolher miniaturas':'Mostrar miniaturas'} disabled={filmHeight<80} title={filmHeight<80?'Aumente a altura da janela para ver miniaturas':filmVisible?'Recolher miniaturas para ganhar altura':'Mostrar miniaturas'} onClick={()=>patchLayout({filmCollapsed:filmVisible})}>{filmVisible?<ChevronDown className="w-4 h-4"/>:<ChevronUp className="w-4 h-4"/>}Miniaturas</button><label className="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" checked={props.selection.has(photo.id)} onChange={e=>props.onToggleSelection([photo.id],e.target.checked)}/>Selecionar foto</label><button className="hidden sm:inline text-[var(--text-secondary)] hover:underline" onClick={()=>props.onToggleSelection(photos.map(p=>p.id),true)}>Selecionar todas</button></div>
         <div className="flex items-center gap-1.5">
           <button className={buttonClass+' !min-h-7 !py-1 !px-2'} disabled={busy} aria-pressed={getReview(photo)==='approved'} title="Aprovar (P)" onClick={()=>props.onReview([photo.id],getReview(photo)==='approved'?'none':'approved')}><Check className={'w-3.5 h-3.5 '+(getReview(photo)==='approved'?'text-emerald-500':'')}/><span className="hidden sm:inline">Aprovar</span></button>
           <button className={buttonClass+' !min-h-7 !py-1 !px-2'} disabled={busy} aria-pressed={getReview(photo)==='review'} title="Marcar para revisão (R)" onClick={()=>props.onReview([photo.id],getReview(photo)==='review'?'none':'review')}><Flag className={'w-3.5 h-3.5 '+(getReview(photo)==='review'?'text-amber-500':'')}/><span className="hidden sm:inline">Revisar</span></button>
@@ -261,14 +314,15 @@ export function StudioEditor(props:StudioEditorProps) {
           <button className={buttonClass+' !min-h-7 !py-1 !px-2'} disabled={busy} onClick={()=>props.onRemovePhoto(photo.id)} aria-label="Remover foto atual"><Trash2 className="w-3.5 h-3.5"/></button>
         </div>
       </div>
-      <div ref={filmRef} className="flex items-center gap-2 overflow-x-auto px-3 pb-2" aria-label="Miniaturas do lote">
-        {photos.map(p=><div key={p.id} data-active={p.id===photo.id} className={'relative shrink-0 w-[88px] sm:w-[108px] h-[62px] sm:h-[73px] rounded-lg overflow-hidden border-2 '+(p.id===photo.id?'border-[#FFC72C]':'border-[var(--border-color)]')}>
+      {filmVisible&&<div ref={filmRef} className="flex flex-1 min-h-0 items-stretch gap-2 overflow-x-auto overflow-y-hidden px-3 pb-2" aria-label="Miniaturas do lote">
+        {photos.map(p=><div key={p.id} data-active={p.id===photo.id} className={'relative shrink-0 h-full aspect-[1.48] min-w-[60px] max-w-[240px] rounded-lg overflow-hidden border-2 '+(p.id===photo.id?'border-[#FFC72C]':'border-[var(--border-color)]')}>
           <button className="absolute inset-0 w-full h-full" onClick={()=>props.onSelectPhoto(p)} title={p.filename} aria-label={'Abrir '+p.filename}><img loading="lazy" decoding="async" src={p.editedUrl||p.originalUrl} alt="" className="w-full h-full object-contain bg-[#10151c]"/></button>
           <label className="absolute top-1 left-1 bg-black/65 rounded p-0.5 flex"><input aria-label={'Selecionar '+p.filename} type="checkbox" checked={props.selection.has(p.id)} onChange={e=>props.onToggleSelection([p.id],e.target.checked)}/></label>
           <div className="absolute bottom-0 inset-x-0 bg-black/70 text-white px-1.5 py-1 flex justify-between gap-1 items-center pointer-events-none"><span className="truncate text-[9px]">{p.filename}</span><PhotoStatus photo={p} compact/></div>
           {getReview(p)!=='none'&&<span className="absolute top-1 right-1 bg-black/75 rounded p-0.5 pointer-events-none">{getReview(p)==='approved'?<Check className="w-3 h-3 text-emerald-400"/>:<Flag className="w-3 h-3 text-amber-400"/>}</span>}
         </div>)}
-      </div>
+      </div>}
+    </div>
     </div>
     {showSync&&<SyncAdjustmentsDialog source={photo} photos={photos} selection={props.selection} onClose={()=>setShowSync(false)} onApply={(ids,groups)=>props.onSyncAdjustments(photo,ids,groups)}/>}
   </div>
