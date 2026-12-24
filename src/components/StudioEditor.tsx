@@ -42,6 +42,7 @@ import {
   SAFE_BOUNDS, 
   DEFAULT_ADJUSTMENTS 
 } from '../types/photo'
+import { getPhotoProfile } from '../../shared/photoProfiles.js'
 import { ImageEditingService } from '../services/imageEditingService'
 import type { AIAnalysisResult } from '../types/photo'
 import { ExportProgress, ExportService } from '../services/exportService'
@@ -53,6 +54,7 @@ interface StudioEditorProps {
   isProcessing: boolean
   currentProcessingPhoto: PhotoItem | null
   settings: AppSettings
+  onOpenAnalysisSettings: () => void
   onSelectPhoto: (photo: PhotoItem) => void
   onReanalyze: (photo: PhotoItem, adjustments: PhotoAdjustments, feedback: string) => Promise<AIAnalysisResult | null>
   onUpdatePhotoAdjustments: (photoId: string, adjustments: PhotoAdjustments, newAnalysis?: any) => void
@@ -75,6 +77,7 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
   isProcessing,
   currentProcessingPhoto,
   settings,
+  onOpenAnalysisSettings,
   onSelectPhoto,
   onUpdatePhotoAdjustments,
   onReanalyze,
@@ -458,6 +461,14 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
             </button>
           )}
 
+          <button type="button" disabled={isProcessing} onClick={onOpenAnalysisSettings}
+            className="flex items-center gap-1.5 px-2 py-1.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] text-xs font-semibold disabled:opacity-40"
+            title="Alterar perfil, intensidade e harmonização do próximo lote">
+            <SlidersHorizontal className="w-3.5 h-3.5 text-[#FFC72C]" />
+            <span className="hidden lg:inline max-w-28 truncate">{getPhotoProfile(settings.styleProfile).name} · {settings.autoEditStrength}%</span>
+            <span className="lg:hidden">Perfil</span>
+          </button>
+
           {/* Start/Pause Processing Button */}
           {isProcessing ? (
             <button
@@ -482,6 +493,7 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
           {/* Export Actions */}
           <button
             onClick={() => onExportSinglePhoto(selectedPhoto)}
+            disabled={isProcessing}
             className="p-1.5 sm:px-3 sm:py-1.5 rounded-xl bg-[var(--bg-elevated)] hover:bg-[#00509E] hover:text-white border border-[var(--border-color)] text-xs font-bold text-[var(--text-primary)] transition-all shadow-sm"
             title="Baixar apenas esta foto com os ajustes atuais"
           >
@@ -491,7 +503,7 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
 
           <button
             onClick={onOpenExportModal}
-            disabled={completedPhotos === 0}
+            disabled={isProcessing || completedPhotos === 0}
             className="px-3.5 py-1.5 rounded-xl bg-[#222D3A] hover:bg-[#2A3747] border border-[var(--border-color)] text-xs font-bold text-[var(--text-primary)] transition-all flex items-center gap-1.5 disabled:opacity-40 shadow-sm"
             title="Exportar todas as fotos concluídas em ZIP"
           >
@@ -763,7 +775,7 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
                   <Sparkles className="w-3.5 h-3.5 text-[#FFC72C]" />
-                  Diagnóstico da IA
+                  {isSimulatedAI ? 'Diagnóstico local' : 'Diagnóstico Gemini'}
                 </span>
                 <span className={`text-[10px] px-2 py-0.5 rounded-full font-semibold border ${
                   isSimulatedAI
@@ -774,6 +786,7 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
                 </span>
               </div>
 
+              {selectedPhoto.analysis.harmonized && <p className="text-[11px] text-[var(--text-secondary)] flex items-center gap-1"><Check className="w-3 h-3 text-emerald-500"/> Cor harmonizada com cenas semelhantes</p>}
               <div className="grid grid-cols-2 gap-2 text-[11px]">
                 <div className="p-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-color)]">
                   <span className="text-[10px] text-[var(--text-muted)] block">Tipo</span>

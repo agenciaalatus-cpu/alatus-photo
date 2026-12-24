@@ -2,7 +2,23 @@ export type ImageType = 'portrait' | 'landscape' | 'indoor' | 'street' | 'event'
 
 export type EnvironmentType = 'indoor' | 'outdoor_sunny' | 'outdoor_cloudy' | 'night' | 'golden_hour' | 'studio' | 'mixed'
 
-export type StyleProfile = 'natural' | 'cinematic' | 'vibrant' | 'clean' | 'portrait' | 'event' | 'neutral'
+import type { PHOTO_PROFILES } from '../../shared/photoProfiles.js'
+
+export type StyleProfile = keyof typeof PHOTO_PROFILES
+
+export interface PhotoDiagnostics {
+  p05: number
+  p50: number
+  p95: number
+  shadowRatio: number
+  highlightRatio: number
+  clippedRatio: number
+  chroma: number
+  neutralRatio: number
+  warmCast: number
+  greenCast: number
+  skinLikeRatio: number
+}
 
 export interface ImageLighting {
   quality: 'soft' | 'harsh' | 'diffused' | 'backlit' | 'dim' | 'balanced'
@@ -61,6 +77,8 @@ export interface AIAnalysisResult {
   confidence: number
   reasoning_summary: string
   simulated?: boolean
+  diagnostics?: PhotoDiagnostics
+  harmonized?: boolean
 }
 
 export type ProcessingStatus = 'waiting' | 'analyzing' | 'editing' | 'completed' | 'error'
@@ -107,6 +125,8 @@ export interface UsageStats {
 export interface AppSettings {
   geminiApiKey: string
   styleProfile: StyleProfile
+  autoEditStrength: number
+  batchConsistency: boolean
   customInstruction: string
   autoEditMode: boolean // Modo IA AUTO
   analysisOnlyMode: boolean // Modo Somente Analisar

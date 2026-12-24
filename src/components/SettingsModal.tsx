@@ -15,12 +15,14 @@ import {
   TrendingUp,
   Cpu
 } from 'lucide-react'
-import { AppSettings, StyleProfile, UsageStats } from '../types/photo'
+import { AppSettings, UsageStats } from '../types/photo'
 import { GeminiService } from '../services/geminiService'
 import { StorageService } from '../services/storageService'
+import { AnalysisPreferences } from './AnalysisPreferences'
 
 interface SettingsModalProps {
   isOpen: boolean
+  initialTab?: 'api' | 'style'
   onClose: () => void
   settings: AppSettings
   onSave: (updated: AppSettings) => void
@@ -28,6 +30,7 @@ interface SettingsModalProps {
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   isOpen,
+  initialTab = 'api',
   onClose,
   settings,
   onSave
@@ -35,7 +38,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [formData, setFormData] = useState<AppSettings>({ ...settings })
   const [isTestingKey, setIsTestingKey] = useState(false)
   const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null)
-  const [activeTab, setActiveTab] = useState<'api' | 'usage' | 'style' | 'export' | 'privacy'>('api')
+  const [activeTab, setActiveTab] = useState<'api' | 'usage' | 'style' | 'export' | 'privacy'>(initialTab)
   const [usageStats] = useState<UsageStats>(() => StorageService.loadUsage())
 
   if (!isOpen) return null
@@ -58,15 +61,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     onClose()
   }
 
-  const styleProfiles: { id: StyleProfile; name: string; desc: string }[] = [
-    { id: 'natural', name: 'Natural', desc: 'Preserva a autenticidade com iluminação realista e tons fiéis' },
-    { id: 'cinematic', name: 'Cinematic', desc: 'Contraste suave, tons quentes e atmosfera cinematográfica' },
-    { id: 'vibrant', name: 'Vibrante', desc: 'Cores ricas, saturação seletiva e energia visual' },
-    { id: 'clean', name: 'Clean', desc: 'Sombras abertas, visual minimalista e nitidez cristalina' },
-    { id: 'portrait', name: 'Retrato', desc: 'Prioridade total para suavidade e tons naturais de pele' },
-    { id: 'event', name: 'Evento', desc: 'Equilíbrio dinâmico para fotos em grupo e iluminação mista' },
-    { id: 'neutral', name: 'Neutro', desc: 'Ajustes estritamente corretivos para precisão técnica' }
-  ]
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm animate-fade-in">
@@ -332,46 +326,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {activeTab === 'style' && (
             <div className="space-y-5">
-              <div>
-                <label className="block text-xs font-bold text-[var(--text-primary)] mb-2">
-                  Preferência Global de Estilo ("Meu estilo")
-                </label>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {styleProfiles.map((style) => (
-                    <button
-                      key={style.id}
-                      type="button"
-                      onClick={() => setFormData({ ...formData, styleProfile: style.id })}
-                      className={`p-3 rounded-xl border text-left transition-all ${
-                        formData.styleProfile === style.id
-                          ? 'border-[#00509E] bg-[#00509E]/10 shadow-sm'
-                          : 'border-[var(--border-color)] bg-[var(--bg-app)] hover:border-[var(--color-gray-border)]'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold text-[var(--text-primary)]">{style.name}</span>
-                        {formData.styleProfile === style.id && (
-                          <span className="w-2 h-2 rounded-full bg-[#FFC72C]"></span>
-                        )}
-                      </div>
-                      <p className="text-[11px] text-[var(--text-muted)] mt-1">{style.desc}</p>
-                    </button>
-                  ))}
-                </div>
-                <p className="text-[11px] text-[var(--text-muted)] mt-2">
-                  * O estilo serve como diretriz. O Gemini continua analisando CADA foto individualmente.
-                </p>
-              </div>
+              <AnalysisPreferences settings={formData} onChange={update => setFormData(prev => ({ ...prev, ...update }))} />
 
               <div>
                 <label className="block text-xs font-bold text-[var(--text-primary)] mb-1">
-                  Como você quer que suas fotos sejam editadas? (Instrução personalizada)
+                  Instrução personalizada para Gemini
                 </label>
                 <textarea
                   rows={3}
                   value={formData.customInstruction}
                   onChange={(e) => setFormData({ ...formData, customInstruction: e.target.value })}
-                  placeholder="Ex.: Quero fotos naturais, com pele realista, contraste moderado e cores elegantes. Evite aparência artificial."
+                  placeholder="Ex.: Prefiro contraste suave e brancos limpos. O Gemini interpreta o pedido; o motor local usa o perfil selecionado."
                   className="w-full bg-[var(--bg-app)] border border-[var(--border-color)] rounded-xl p-3 text-xs text-[var(--text-primary)] focus:outline-none focus:border-[#00509E] transition-all resize-none"
                 />
               </div>

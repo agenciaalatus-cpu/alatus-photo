@@ -17,6 +17,7 @@ import {
   X
 } from 'lucide-react'
 import { PhotoItem, AppSettings, ProcessingStatus } from '../types/photo'
+import { getPhotoProfile } from '../../shared/photoProfiles.js'
 import { PhotoCard } from './PhotoCard'
 import { formatBytes } from '../utils/formatters'
 import { ExportProgress, ExportService } from '../services/exportService'
@@ -29,6 +30,7 @@ interface BatchViewProps {
   exportProgress: ExportProgress | null
   currentProcessingPhoto: PhotoItem | null
   settings: AppSettings
+  onOpenAnalysisSettings: () => void
   onStartProcessing: () => void
   onCancelProcessing: () => void
   onExportBatch: () => void
@@ -52,6 +54,7 @@ export const BatchView: React.FC<BatchViewProps> = ({
   exportProgress,
   currentProcessingPhoto,
   settings,
+  onOpenAnalysisSettings,
   onStartProcessing,
   onCancelProcessing,
   onExportBatch,
@@ -124,9 +127,9 @@ export const BatchView: React.FC<BatchViewProps> = ({
                 Lote de Edição
               </span>
               <span className="w-1.5 h-1.5 rounded-full bg-[var(--border-color)]"></span>
-              <span className="text-xs font-semibold text-[var(--text-secondary)]">
-                {settings.analysisOnlyMode ? 'Modo Somente Análise' : `Estilo: ${settings.styleProfile.toUpperCase()}`}
-              </span>
+              <button type="button" onClick={onOpenAnalysisSettings} disabled={isProcessing} className="text-xs font-semibold text-[var(--text-primary)] hover:underline disabled:opacity-50">
+                {getPhotoProfile(settings.styleProfile).name} · {settings.autoEditStrength}% {settings.analysisOnlyMode ? '· Somente análise' : ''} <span aria-hidden>⚙</span>
+              </button>
             </div>
             <h2 className="text-2xl font-black text-[var(--text-primary)] mt-1">
               {totalPhotos} {totalPhotos === 1 ? 'fotografia selecionada' : 'fotografias selecionadas'}
@@ -470,7 +473,7 @@ export const BatchView: React.FC<BatchViewProps> = ({
             onSelect={onSelectPhoto}
             onRetry={onRetryPhoto}
             onRemove={onRemovePhoto}
-            onExportSingle={(p) => ExportService.exportSinglePhoto(p, settings)}
+            onExportSingle={(p) => { if (!isProcessing) void ExportService.exportSinglePhoto(p, settings) }}
           />
         ))}
       </div>

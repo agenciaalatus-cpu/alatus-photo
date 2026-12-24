@@ -1,3 +1,6 @@
+import { normalizeProfile } from '../shared/photoProfiles.js'
+import { sanitizeDiagnostics } from './_photoPrompts.js'
+
 // In-memory rate limiting store for Vercel serverless / Node environments
 const rateLimitMap = new Map()
 
@@ -66,8 +69,7 @@ export function validatePhotoPayload(data) {
   }
 
   // Validate styleProfile
-  const ALLOWED_STYLES = ['natural', 'cinematic', 'vibrant', 'clean', 'portrait', 'event', 'neutral']
-  const sanitizedStyle = ALLOWED_STYLES.includes(styleProfile) ? styleProfile : 'natural'
+  const sanitizedStyle = normalizeProfile(styleProfile)
 
   // Truncate custom instruction to prevent prompt injection / token blowup
   const sanitizedInstruction = typeof customInstruction === 'string'
@@ -80,7 +82,8 @@ export function validatePhotoPayload(data) {
       base64Image,
       mimeType: normalizedMime,
       styleProfile: sanitizedStyle,
-      customInstruction: sanitizedInstruction
+      customInstruction: sanitizedInstruction,
+      diagnostics: sanitizeDiagnostics(data.diagnostics)
     }
   }
 }

@@ -1,3 +1,4 @@
+import { buildReanalysisPrompt } from './_photoPrompts.js'
 import { GoogleGenAI } from '@google/genai'
 import { generateWithFallback } from './_gemini.js'
 import { checkRateLimit, validatePhotoPayload, sanitizeInternalError, applySecurityHeaders } from './_security.js'
@@ -44,22 +45,12 @@ export default async function handler(req, res) {
       return res.status(401).json({ success: false, errorCode: 'NO_API_KEY', error: 'API Key não configurada.' })
     }
 
-    const { base64Image, mimeType } = validation.data
+    const { base64Image, mimeType, styleProfile, diagnostics } = validation.data
     const currentAdjustments = rawData.currentAdjustments || {}
     const userFeedback = typeof rawData.userFeedback === 'string' ? rawData.userFeedback.slice(0, 500) : ''
     const ai = new GoogleGenAI({ apiKey })
 
-    const prompt = `Você é um editor fotográfico profissional.
-O usuário já aplicou os seguintes ajustes nesta foto:
-${JSON.stringify(currentAdjustments, null, 2)}
-
-O usuário solicitou uma REVISÃO/REANÁLISE com a seguinte instrução:
-"${userFeedback || 'Refaça a análise com novo equilíbrio'}"
-
-DIRETRIZES DE EQUILÍBRIO DE COR:
-- Evite amarelamento excessivo. Se a foto parecer amarelada ou o usuário reclamar de tons quentes/amarelados, reduza a temperature (valores negativos como -50 a -200) e preserve brancos neutros e tons de pele naturais sem saturação excessiva.
-
-Retorne o novo JSON no mesmo formato estrito com "recommended_edit", "reasoning_summary", "confidence", etc.`
+    const prompt = buildReanalysisPrompt(styleProfile, currentAdjustments, userFeedback, diagnostics)
 
     const response = await generateWithFallback(ai, {
       contents: [

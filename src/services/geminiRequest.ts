@@ -63,10 +63,15 @@ export async function requestGeminiAnalysis(
         : editKeys.every(key => Number.isFinite(edits[key]))
     )
     if (!valid) throw new GeminiRequestError('INVALID_RESPONSE', 'O Gemini retornou parâmetros fotográficos incompletos ou inválidos.')
-    return validateAIAnalysis({
-      ...data.analysis,
-      recommended_edit: currentAdjustments ? { ...currentAdjustments, ...edits } : edits
-    })
+    const validated = validateAIAnalysis(data.analysis)
+    if (currentAdjustments) {
+      const revised = { ...currentAdjustments }
+      for (const key of editKeys) if (Number.isFinite(edits[key])) {
+        revised[key] = edits[key] === currentAdjustments[key] ? currentAdjustments[key] : validated.recommended_edit[key]
+      }
+      validated.recommended_edit = revised
+    }
+    return validated
   } catch (error) {
     signal?.throwIfAborted()
     if (error instanceof GeminiRequestError) throw error
