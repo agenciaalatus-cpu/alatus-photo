@@ -58,7 +58,7 @@ export class ImageEditingService {
     }
 
     if (options.drawSourceOnly || !hasPixelAdjustments(adjustments)) return
-    for (const _progress of processCanvasBands(ctx,targetCanvas.width,targetCanvas.height,adjustments)) { /* synchronous previews */ }
+    for (const _progress of processCanvasBands(ctx,targetCanvas.width,targetCanvas.height,adjustments,undefined,{sourceWidth:targetWidth,sourceHeight:targetHeight,rotation:isRotated?adjustments.rotation:0})) { /* synchronous previews */ }
   }
 
   /**
@@ -81,7 +81,7 @@ export class ImageEditingService {
       if(hasPixelAdjustments(adjustments)){
         const ctx=canvas.getContext('2d',{willReadFrequently:true})
         if(!ctx)throw new Error('Canvas indisponível na exportação.')
-        for(const fraction of processCanvasBands(ctx,canvas.width,canvas.height,adjustments)){
+        for(const fraction of processCanvasBands(ctx,canvas.width,canvas.height,adjustments,undefined,{sourceWidth:sourceImg.naturalWidth||sourceImg.width,sourceHeight:sourceImg.naturalHeight||sourceImg.height,rotation:Math.abs(adjustments.rotation||0)>.01?adjustments.rotation:0})){
           onProgress?.(fraction*.82)
           // Let rendering, progress and cancellation run between bands.
           await new Promise<void>(resolve=>setTimeout(resolve,0))

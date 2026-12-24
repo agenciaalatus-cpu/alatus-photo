@@ -11,6 +11,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   styleProfile: 'natural',
   autoEditStrength: 85,
   batchConsistency: true,
+  autoSelectiveMasks: false,
   customInstruction: 'Fotos com estética natural, pele realista e refinamento de altas luzes e sombras.',
   autoEditMode: true,
   analysisOnlyMode: false,
@@ -41,6 +42,7 @@ export class StorageService {
         merged.styleProfile = normalizeProfile(merged.styleProfile)
         merged.autoEditStrength = Number.isFinite(merged.autoEditStrength) ? Math.max(0, Math.min(100, merged.autoEditStrength)) : DEFAULT_SETTINGS.autoEditStrength
         merged.batchConsistency = typeof merged.batchConsistency === 'boolean' ? merged.batchConsistency : DEFAULT_SETTINGS.batchConsistency
+        merged.autoSelectiveMasks = merged.autoSelectiveMasks === true
         return merged
       }
     } catch (e) {

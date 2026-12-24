@@ -1,6 +1,7 @@
 import { getPhotoProfile, normalizeProfile } from '../../shared/photoProfiles.js'
 import type { AIAnalysisResult, PhotoAdjustments, PhotoDiagnostics, StyleProfile } from '../types/photo.ts'
 import { applyPhotographicTone } from './photographicEngine.ts'
+import { scaleSuggestedMasks } from './localMasks.ts'
 import { measurePixels } from './photoDiagnostics.ts'
 import { DEFAULT_ADJUSTMENTS, SAFE_BOUNDS } from '../types/photo.ts'
 
@@ -129,5 +130,5 @@ export function calibrateAnalysis(
       summary = [summary,'Exposição automática limitada para preservar realces próximos da saturação.'].filter(Boolean).join(' ')
     }
   }
-  return { ...analysis, reasoning_summary:summary, style: normalizeProfile(style), recommended_edit: adjusted, diagnostics: d }
+  return { ...analysis, reasoning_summary:summary, style: normalizeProfile(style), recommended_edit: adjusted, suggestedMasks:scaleSuggestedMasks(analysis,intensity), diagnostics: d }
 }

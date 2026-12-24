@@ -24,7 +24,7 @@ export function SyncAdjustmentsDialog({source,photos,selection,onClose,onApply}:
       <fieldset className="space-y-2"><legend className="text-xs font-semibold mb-2">Copiar somente</legend>
         {Object.entries(ADJUSTMENT_GROUPS).map(([key,group])=><label key={key} className="flex items-center gap-2 p-2.5 rounded-lg border border-[var(--border-color)] text-xs"><input type="checkbox" checked={groups.includes(key as AdjustmentGroup)} onChange={e=>setGroups(prev=>e.target.checked?[...prev,key as AdjustmentGroup]:prev.filter(g=>g!==key))}/>{group.label}</label>)}
       </fieldset>
-      <p className="text-xs text-[var(--text-secondary)]">Os grupos desmarcados, originais e diagnósticos individuais permanecem intactos. Você pode desfazer a sincronização.</p>
+      <p className="text-xs text-[var(--text-secondary)]">Os grupos desmarcados, originais e diagnósticos individuais permanecem intactos. Máscaras regionais ficam na foto de origem; máscaras tonais e de cor substituem apenas as máscaras tonais e de cor do destino (até o limite de camadas). Você pode desfazer a sincronização.</p>
       <div className="flex justify-end gap-2"><button className={buttonClass} onClick={onClose}>Cancelar</button><button className={primaryClass} disabled={!targets.length||!groups.length} onClick={()=>{onApply(targets.map(p=>p.id),groups);onClose()}}>Aplicar a {targets.length} foto{targets.length===1?'':'s'}</button></div>
     </div>
   </dialog>

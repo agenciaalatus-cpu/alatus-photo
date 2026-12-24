@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut, RotateCcw, RotateCw, Undo2, Redo2, Sliders, Download, Copy, Check, Flag, X, Sparkles, Loader2, Keyboard, Trash2, Sun, Palette, Aperture } from 'lucide-react'
+import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut, RotateCcw, RotateCw, Undo2, Redo2, Sliders, Download, Copy, Check, Flag, X, Sparkles, Loader2, Keyboard, Trash2, Sun, Palette, Aperture, CircleDashed } from 'lucide-react'
 import type { AIAnalysisResult, PhotoAdjustments, PhotoItem } from '../types/photo'
 import { DEFAULT_ADJUSTMENTS, SAFE_BOUNDS } from '../types/photo'
 import { ImageEditingService } from '../services/imageEditingService'
@@ -8,17 +8,21 @@ import { WorkspaceToolbar, type WorkspaceActions, buttonClass, primaryClass } fr
 import { PhotoStatus, AnalysisOrigin, ReviewMarkBadge } from './PhotoStatus'
 import { samplePhotoPixels } from '../services/photoDiagnostics'
 import { Histogram, type HistogramData } from './Histogram'
+import { MaskPanel } from './MaskPanel'
+import { normalizeMasks, suggestTonalMasks } from '../services/localMasks'
+import { renderMaskOverlay } from '../services/maskOverlay'
+import type { LocalMask } from '../types/photo'
 import { SyncAdjustmentsDialog } from './SyncAdjustmentsDialog'
 
-type Tab='light'|'color'|'detail'|'geometry'|'analysis'
+type Tab='light'|'color'|'detail'|'geometry'|'analysis'|'masks'
 type CompareMode='edited'|'split'|'original'
-type NumericKey=Exclude<keyof PhotoAdjustments,'crop'>
+type NumericKey=keyof typeof SAFE_BOUNDS
 const controlLabels: Record<NumericKey,string>={
   exposure:'Exposição',contrast:'Contraste',highlights:'Realces',shadows:'Sombras',whites:'Brancos',blacks:'Pretos',
   temperature:'Temperatura',tint:'Matiz',saturation:'Saturação',vibrance:'Vibrância',sharpness:'Nitidez',noise_reduction:'Redução de ruído',rotation:'Rotação'
 }
-const tabs=[['light','Luz',Sun],['color','Cor',Palette],['detail','Detalhe',Aperture],['geometry','Giro',RotateCw],['analysis','IA',Sparkles]] as const
-const tabKeys:Record<Exclude<Tab,'analysis'>,readonly NumericKey[]>=Object.fromEntries(Object.entries(ADJUSTMENT_GROUPS).map(([k,g])=>[k,g.keys])) as any
+const tabs=[['light','Luz',Sun],['color','Cor',Palette],['detail','Detalhe',Aperture],['geometry','Giro',RotateCw],['masks','Máscaras',CircleDashed],['analysis','IA',Sparkles]] as const
+const tabKeys:Record<Exclude<Tab,'analysis'|'masks'>,readonly NumericKey[]>=Object.fromEntries(Object.entries(ADJUSTMENT_GROUPS).map(([k,g])=>[k,g.keys])) as any
 
 interface StudioEditorProps extends WorkspaceActions {
   selectedPhoto:PhotoItem
@@ -54,6 +58,16 @@ export function StudioEditor(props:StudioEditorProps) {
   const {selectedPhoto:photo,photos,isProcessing}=props
   const adjustments=photo.userAdjustments
   const [tab,setTab]=useState<Tab>('light')
+  const [maskId,setMaskId]=useState('')
+  const [regionIndex,setRegionIndex]=useState(0)
+  const [showMask,setShowMask]=useState(true)
+  const [positioning,setPositioning]=useState(false)
+  const overlayRef=useRef<HTMLCanvasElement>(null)
+  const masks=useMemo(()=>normalizeMasks(adjustments.masks),[adjustments.masks])
+  const activeMask=masks.find(m=>m.id===maskId)??masks[0]
+  const tonalSuggestions=useMemo(()=>suggestTonalMasks(photo.analysis?.diagnostics,photo.analysis?.style),[photo.analysis])
+  const suggestions=useMemo(()=>photo.analysis?.simulated?[]:normalizeMasks(photo.analysis?.suggestedMasks),[photo.analysis])
+  const changeMasks=(value:LocalMask[],key?:string)=>props.onUpdatePhotoAdjustments(photo.id,{...adjustments,masks:normalizeMasks(value)},undefined,key?'mask-'+key:undefined)
   const [mode,setMode]=useState<CompareMode>('edited')
   const [split,setSplit]=useState(50)
   const [zoom,setZoom]=useState(1)
@@ -82,10 +96,15 @@ export function StudioEditor(props:StudioEditorProps) {
   const busy=isProcessing
   const activePreview=rendered?.id===photo.id
   const original=effective==='original'
+  const maskVisible=tab==='masks'&&Boolean(activeMask)&&showMask&&(original||canSplit)&&!hold
   const width=original?photo.originalWidth:activePreview?rendered.width:photo.originalWidth
   const height=original?photo.originalHeight:activePreview?rendered.height:photo.originalHeight
   const fit=Math.max(.0001,Math.min((size.width-28)/Math.max(1,width),(size.height-28)/Math.max(1,height)))
   const frameWidth=Math.max(1,Math.round(width*fit*zoom)),frameHeight=Math.max(1,Math.round(height*fit*zoom))
+  useEffect(()=>{
+    if(!maskVisible||source?.id!==photo.id||!activeMask||!overlayRef.current)return
+    renderMaskOverlay(source.img,overlayRef.current,activeMask)
+  },[maskVisible,source,photo.id,activeMask])
   const navigate=(offset:number)=>{if(photos[index+offset])props.onSelectPhoto(photos[index+offset])}
   useEffect(()=>{
     setSource(null);setLoadError('');setRendered(null)
@@ -98,7 +117,7 @@ export function StudioEditor(props:StudioEditorProps) {
     const token=requestAnimationFrame(()=>{
       try {
         const canvas=canvasRef.current!
-        ImageEditingService.renderToCanvas(source.img,canvas,adjustments,{maxDimension:1300})
+        ImageEditingService.renderToCanvas(source.img,canvas,adjustments,{maxDimension:masks.some(m=>m.enabled&&m.opacity>0&&Object.values(m.edits).some(v=>v!==0))?1050:1300})
         const sample=document.createElement('canvas')
         const scale=Math.min(1,180/Math.max(canvas.width,canvas.height))
         sample.width=Math.max(1,Math.round(canvas.width*scale));sample.height=Math.max(1,Math.round(canvas.height*scale))
@@ -108,7 +127,7 @@ export function StudioEditor(props:StudioEditorProps) {
       } catch {setLoadError('Não foi possível renderizar a prévia.')}
     })
     return()=>cancelAnimationFrame(token)
-  },[source,photo.id,adjustments])
+  },[source,photo.id,adjustments,masks])
   useEffect(()=>{
     const el=viewportRef.current;if(!el)return
     const observer=new ResizeObserver(entries=>{const r=entries[0].contentRect;setSize({width:r.width,height:r.height})})
@@ -116,7 +135,7 @@ export function StudioEditor(props:StudioEditorProps) {
   },[])
   useEffect(()=>{
     filmRef.current?.querySelector('[data-active="true"]')?.scrollIntoView({inline:'nearest',block:'nearest',behavior:'smooth'})
-    setHold(false);setPrompt('');setAnalysisError('')
+    setHold(false);setPrompt('');setAnalysisError('');setMaskId('');setRegionIndex(0);setPositioning(false)
   },[photo.id])
   useEffect(()=>{
     const editTarget=(target:EventTarget|null)=>target instanceof HTMLElement && Boolean(target.closest('input, textarea, select, button, [contenteditable], dialog'))
@@ -129,7 +148,7 @@ export function StudioEditor(props:StudioEditorProps) {
       if(key==='arrowleft'||key==='arrowright'){event.preventDefault();navigate(key==='arrowleft'?-1:1)}
       if(key===' '){event.preventDefault();setHold(true)}
       if(key==='z')setZoom(v=>v===1?2:1)
-      if(key==='\\')setMode(v=>v==='original'?'edited':'original')
+      if(key==='\\'){setPositioning(false);setMode(v=>v==='original'?'edited':'original')}
       if(key==='p'&&!busy)props.onReview([photo.id],getReview(photo)==='approved'?'none':'approved')
       if(key==='r'&&!busy)props.onReview([photo.id],getReview(photo)==='review'?'none':'review')
     }
@@ -174,6 +193,14 @@ export function StudioEditor(props:StudioEditorProps) {
               <div className="absolute inset-0 pointer-events-none" style={{visibility:original||!activePreview?'hidden':'visible',clipPath:effective==='split'?`inset(0 0 0 ${split}%)`:undefined}}>
                 <canvas ref={canvasRef} className="w-full h-full object-contain" aria-label="Prévia editada"/>
               </div>
+              {maskVisible&&<canvas ref={overlayRef} className="absolute inset-0 w-full h-full pointer-events-none" aria-label="Cobertura aproximada da máscara"/>}
+              {positioning&&tab==='masks'&&activeMask?.kind==='region'&&!busy&&(original||canSplit)&&<button type="button" aria-label="Clique na foto para posicionar a região" className="absolute inset-0 cursor-crosshair touch-manipulation z-20 bg-transparent" onClick={e=>{
+                if(e.detail===0)return
+                const box=e.currentTarget.getBoundingClientRect()
+                const cx=Math.max(0,Math.min(1,(e.clientX-box.left)/Math.max(1,box.width))),cy=Math.max(0,Math.min(1,(e.clientY-box.top)/Math.max(1,box.height)))
+                changeMasks(masks.map(m=>m.id===activeMask.id?{...m,regions:m.regions.map((r,i)=>i===Math.min(regionIndex,m.regions.length-1)?{...r,cx,cy}:r)}:m))
+                setPositioning(false);setMobilePanel(true)
+              }}><span className="absolute top-2 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-md bg-black/80 text-white text-xs px-2 py-1">Clique para posicionar</span></button>}
               {effective==='split'&&activePreview&&<div role="slider" aria-label="Divisão antes e depois" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(split)} tabIndex={0} onKeyDown={e=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.stopPropagation();e.preventDefault();setSplit(v=>Math.min(100,Math.max(0,v+(e.key==='ArrowRight'?5:-5))))}}} onPointerDown={e=>{e.currentTarget.setPointerCapture(e.pointerId);moveSplit(e.clientX)}} onPointerMove={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))moveSplit(e.clientX)}} className="absolute top-0 bottom-0 w-7 -ml-3.5 flex justify-center items-center cursor-ew-resize touch-none" style={{left:split+'%'}}><span className="w-px h-full bg-white"/><span className="absolute rounded-full bg-white text-black font-bold text-xs px-1.5 py-1">↔</span></div>}
               {effective==='split'&&<><span className="absolute left-2 top-2 bg-black/70 text-white rounded px-2 py-1 text-[10px]">Original</span><span className="absolute right-2 top-2 bg-black/70 text-white rounded px-2 py-1 text-[10px]">Editada</span></>}
             </div>
@@ -183,7 +210,7 @@ export function StudioEditor(props:StudioEditorProps) {
         </div>
         <div className="shrink-0 border-t border-[var(--border-color)] bg-[var(--bg-surface)] flex flex-wrap items-center justify-between gap-2 px-3 py-2">
           <div className="flex items-center gap-1 p-0.5 rounded-lg border border-[var(--border-color)]">
-            {([['original','Original'],['split','Comparar'],['edited','Editada']] as const).map(([key,label])=><button key={key} type="button" disabled={key==='split'&&!canSplit} title={key==='split'&&!canSplit?'Comparação dividida indisponível após transformação geométrica':label} aria-pressed={effective===key} onClick={()=>{setMode(key);setHold(false)}} className={'px-2 py-1.5 text-[11px] font-semibold rounded-md disabled:opacity-30 '+(effective===key?'bg-[#00509E] text-white':'text-[var(--text-secondary)] hover:text-[var(--text-primary)]')}>{label}</button>)}
+            {([['original','Original'],['split','Comparar'],['edited','Editada']] as const).map(([key,label])=><button key={key} type="button" disabled={key==='split'&&!canSplit} title={key==='split'&&!canSplit?'Comparação dividida indisponível após transformação geométrica':label} aria-pressed={effective===key} onClick={()=>{setMode(key);setHold(false);setPositioning(false)}} className={'px-2 py-1.5 text-[11px] font-semibold rounded-md disabled:opacity-30 '+(effective===key?'bg-[#00509E] text-white':'text-[var(--text-secondary)] hover:text-[var(--text-primary)]')}>{label}</button>)}
           </div>
           <div className="flex items-center gap-2">
             <button aria-label="Reduzir zoom" title="Reduzir zoom" className={buttonClass+' !px-2'} disabled={zoom<=1} onClick={()=>setZoom(z=>Math.max(1,z-.5))}><ZoomOut className="w-4 h-4"/></button>
@@ -198,13 +225,18 @@ export function StudioEditor(props:StudioEditorProps) {
       <aside className={'w-full max-w-[360px] lg:w-[320px] xl:w-[350px] shrink-0 bg-[var(--bg-surface)] border-l border-[var(--border-color)] flex flex-col min-h-0 '+(mobilePanel?'fixed right-0 inset-y-0 z-50 shadow-xl lg:static lg:z-auto':'hidden lg:flex')}>
         <div className="px-3 py-2 border-b border-[var(--border-color)] flex items-center justify-between gap-2"><div><h2 className="text-sm font-bold">Revelação</h2><AnalysisOrigin photo={photo}/></div><button className={buttonClass+' !px-2 lg:hidden'} aria-label="Fechar ajustes" onClick={()=>setMobilePanel(false)}><X className="w-4 h-4"/></button><button disabled={busy||photos.length<2} className={buttonClass} onClick={()=>setShowSync(true)} title="Copiar grupos de ajustes"><Copy className="w-3.5 h-3.5"/>Sincronizar</button></div>
         <Histogram data={activePreview?rendered.histogram:null} original={canSplit?originalHistogram:null}/>
-        <div role="tablist" aria-label="Grupos de edição" className="flex border-b border-[var(--border-color)] shrink-0">{tabs.map(([key,label,Icon])=><button key={key} role="tab" aria-selected={tab===key} onClick={()=>setTab(key)} className={'flex-1 flex flex-col items-center gap-1 py-2 text-[11px] font-medium border-b-2 '+(tab===key?'text-[var(--text-primary)] border-[#FFC72C]':'text-[var(--text-secondary)] border-transparent hover:bg-[var(--bg-elevated)]')}><Icon className="w-4 h-4"/>{label}</button>)}</div>
+        <div role="tablist" aria-label="Grupos de edição" className="flex border-b border-[var(--border-color)] shrink-0 overflow-x-auto">{tabs.map(([key,label,Icon])=><button key={key} role="tab" aria-selected={tab===key} onClick={()=>{setTab(key);setPositioning(false);if(key==='masks')setMode(canSplit?'edited':'original')}} className={'flex-1 min-w-[45px] flex flex-col items-center gap-1 py-2 text-[10px] font-medium border-b-2 '+(tab===key?'text-[var(--text-primary)] border-[#FFC72C]':'text-[var(--text-secondary)] border-transparent hover:bg-[var(--bg-elevated)]')}><Icon className="w-4 h-4"/>{label}</button>)}</div>
         <div role="tabpanel" className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4">
-          {tab!=='analysis'&&<>
+          {tab!=='analysis'&&tab!=='masks'&&<>
             <h3 className="text-xs font-semibold text-[var(--text-secondary)]">{ADJUSTMENT_GROUPS[tab].label}</h3>
             {tabKeys[tab].map(key=><AdjustmentControl key={photo.id+key} name={key} value={adjustments[key]??0} disabled={busy} onChange={n=>update(key,n)}/>)}
             {tab==='geometry'&&<div className="flex gap-2"><button className={buttonClass+' flex-1'} disabled={busy} onClick={()=>update('rotation',(((adjustments.rotation??0)-90+180)%360+360)%360-180)}><RotateCcw className="w-4 h-4"/>-90°</button><button className={buttonClass+' flex-1'} disabled={busy} onClick={()=>update('rotation',(((adjustments.rotation??0)+90+180)%360+360)%360-180)}><RotateCw className="w-4 h-4"/>+90°</button></div>}
           </>}
+          {tab==='masks'&&<MaskPanel masks={masks} suggestions={suggestions} tonalSuggestions={tonalSuggestions} active={activeMask} regionIndex={regionIndex} shown={showMask} busy={busy} positioning={positioning}
+            onSelect={id=>{setMaskId(id);setRegionIndex(0);setShowMask(true);setPositioning(false);setMode(canSplit?'edited':'original')}}
+            onRegion={i=>{setRegionIndex(i);setShowMask(true)}} onShow={v=>{setShowMask(v);if(v&&!canSplit)setMode('original')}}
+            onPosition={()=>{setPositioning(v=>!v);setMode(canSplit?'edited':'original');setShowMask(true);setMobilePanel(false)}}
+            onChange={changeMasks}/>}
           {tab==='analysis'&&<div className="space-y-4">
             {photo.analysis?<div className="rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-color)] p-3 space-y-2 text-xs"><AnalysisOrigin photo={photo}/>{!photo.analysis.simulated&&photo.analysis.geminiModel&&<p className="text-[var(--text-secondary)] text-[10px] break-all">Modelo: {photo.analysis.geminiModel}</p>}<p className="text-[var(--text-primary)] leading-relaxed">{photo.analysis.reasoning_summary}</p>{photo.analysis.harmonized&&<p className="text-emerald-500 flex gap-1"><Check className="w-3.5 h-3.5"/>Harmonização aplicada</p>}</div>:<p className="text-xs text-[var(--text-secondary)]">Ainda sem diagnóstico. Você pode editar manualmente ou iniciar a análise.</p>}
             {photo.status==='error'&&<div className="p-3 rounded-lg border border-rose-500/30 bg-rose-500/10 text-xs space-y-2"><p className="text-rose-400">{photo.errorMessage||'Falha na análise'}</p><button disabled={busy} className={buttonClass} onClick={()=>props.onRetryPhoto(photo.id)}>Tentar novamente</button></div>}
@@ -214,8 +246,8 @@ export function StudioEditor(props:StudioEditorProps) {
           </div>}
         </div>
         <div className="px-3 py-2 border-t border-[var(--border-color)] bg-[var(--bg-subtle)] flex gap-2">
-          <button className={buttonClass+' flex-1'} disabled={busy} onClick={()=>props.onUpdatePhotoAdjustments(photo.id,{...DEFAULT_ADJUSTMENTS})}><RotateCcw className="w-3.5 h-3.5"/>Restaurar</button>
-          <button className={buttonClass+' flex-1'} disabled={busy||!photo.analysis} onClick={()=>photo.analysis&&props.onUpdatePhotoAdjustments(photo.id,{...photo.analysis.recommended_edit})}><Sparkles className="w-3.5 h-3.5"/>Revelação IA</button>
+          <button className={buttonClass+' flex-1'} disabled={busy} title="Restaurar todos os ajustes, incluindo máscaras" onClick={()=>props.onUpdatePhotoAdjustments(photo.id,{...DEFAULT_ADJUSTMENTS})}><RotateCcw className="w-3.5 h-3.5"/>Restaurar</button>
+          <button className={buttonClass+' flex-1'} disabled={busy||!photo.analysis} onClick={()=>photo.analysis&&props.onUpdatePhotoAdjustments(photo.id,{...photo.analysis.recommended_edit,masks:adjustments.masks})}><Sparkles className="w-3.5 h-3.5"/>Revelação IA</button>
         </div>
       </aside>
     </div>

@@ -1,3 +1,4 @@
+import { activeMasks } from './localMasks.ts'
 import type { PhotoAdjustments, AppSettings } from '../types/photo.ts'
 
 export type ImageFormat = AppSettings['exportFormat']
@@ -13,7 +14,7 @@ export function outputDimensions(width: number, height: number, rotation = 0): I
 
 export function hasPixelAdjustments(a: PhotoAdjustments): boolean {
   return [a.exposure,a.contrast,a.highlights,a.shadows,a.whites,a.blacks,a.temperature,a.tint,a.saturation,a.vibrance,a.sharpness,a.noise_reduction]
-    .some(v => Number.isFinite(v) && v !== 0)
+    .some(v => Number.isFinite(v) && v !== 0) || activeMasks(a).length>0
 }
 
 /** Read encoded image headers without allocating a second full-resolution pixel buffer. */

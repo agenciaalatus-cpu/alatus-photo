@@ -22,6 +22,7 @@ import type { FallbackRequest, RunStatus } from './services/geminiRun'
 import { GeminiFallbackDialog } from './components/GeminiFallbackDialog'
 import { analyzeImageLocally } from './services/imageAnalysisService'
 import { samplePhotoPixels, measurePixels } from './services/photoDiagnostics'
+import { selectMasksForAutomaticEdit } from './services/localMasks'
 import { calibrateAnalysis } from './services/editorialCalibration'
 import { planBatchHarmony } from './services/batchHarmony'
 import { ImageEditingService } from './services/imageEditingService'
@@ -257,7 +258,8 @@ export function App() {
       })
       await new Promise((resolve) => setTimeout(resolve, 50))
       run.signal.throwIfAborted()
-      const adjustmentsToApply = settings.analysisOnlyMode ? { ...DEFAULT_ADJUSTMENTS } : analysis.recommended_edit
+      const masks=selectMasksForAutomaticEdit(photo.userAdjustments,analysis,settings.autoSelectiveMasks)
+      const adjustmentsToApply = settings.analysisOnlyMode ? photo.userAdjustments : {...analysis.recommended_edit,masks}
       updatePhoto(photo.id, { statusMessage: 'Renderizando nitidez e curvas fotográficas...', progress: 94 })
       const editedUrl = ImageEditingService.generatePreviewUrl(img, adjustmentsToApply, 800)
       run.signal.throwIfAborted()
@@ -303,7 +305,7 @@ export function App() {
       const analysis = plan.get(photo.id)
       if (!analysis) continue
       try {
-        const userAdjustments = photo.isOnlyAnalyzed ? photo.userAdjustments : analysis.recommended_edit
+        const userAdjustments = photo.isOnlyAnalyzed ? photo.userAdjustments : {...analysis.recommended_edit,masks:photo.userAdjustments.masks}
         let editedUrl = photo.editedUrl
         if (!photo.isOnlyAnalyzed) {
           const img = new Image()
