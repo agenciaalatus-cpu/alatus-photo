@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react'
 import { UploadCloud, ImagePlus, Sparkles, Layers, Sliders, ShieldCheck, Cpu } from 'lucide-react'
 import { AppSettings } from '../types/photo'
 import { AlatusLogo } from './AlatusLogo'
+import { AnalysisPreferences } from './AnalysisPreferences'
 
 interface DashboardProps {
   onFilesSelected: (files: File[]) => void
@@ -125,6 +126,13 @@ export const Dashboard: React.FC<DashboardProps> = ({
         </button>
       </div>
 
+      <section className="relative mx-auto max-w-2xl rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-5 sm:p-6 space-y-4">
+        <div className="flex items-center gap-2">
+          <Sliders className="w-4 h-4 text-[#FFC72C]" />
+          <h3 className="text-sm font-bold text-[var(--text-primary)]">Preparar revelação do lote</h3>
+        </div>
+        <AnalysisPreferences settings={settings} onChange={onUpdateSettings} />
+      </section>
       {/* Big Drag and Drop Zone */}
       <div
         onDragOver={handleDragOver}
@@ -210,7 +218,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </div>
           <h4 className="text-sm font-bold text-[var(--text-primary)] font-heading">Preservação Fiel de Pele</h4>
           <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-            Garantia de tons naturais: trava anti-saturação em rostos humanos, conservando texturas biológicas e brancos limpos.
+            Limites conservadores de cor e nitidez para preservar tons de pele e textura; cada foto permanece ajustável.
           </p>
         </div>
 

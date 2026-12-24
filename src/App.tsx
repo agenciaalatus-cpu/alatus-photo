@@ -22,6 +22,9 @@ import { GeminiRun } from './services/geminiRun'
 import type { FallbackRequest, RunStatus } from './services/geminiRun'
 import { GeminiFallbackDialog } from './components/GeminiFallbackDialog'
 import { analyzeImageLocally } from './services/imageAnalysisService'
+import { measureImage } from './services/photoDiagnostics'
+import { calibrateAnalysis } from './services/editorialCalibration'
+import { planBatchHarmony } from './services/batchHarmony'
 import { ImageEditingService } from './services/imageEditingService'
 import { ExportService, ExportProgress } from './services/exportService'
 import { createSamplePhotoFiles, createSampleDuplicatesBatch } from './utils/samplePhotos'
@@ -37,6 +40,7 @@ export function App() {
 
   // Modals state
   const [isSettingsOpen, setIsSettingsOpen] = useState(false)
+  const [settingsTab, setSettingsTab] = useState<'api' | 'style'>('api')
   const [isHistoryOpen, setIsHistoryOpen] = useState(false)
   const [isEditorOpen, setIsEditorOpen] = useState(false)
   const [isExportModalOpen, setIsExportModalOpen] = useState(false)
@@ -46,6 +50,7 @@ export function App() {
   // Processing state
   const [isProcessing, setIsProcessing] = useState(false)
   const [currentProcessingPhoto, setCurrentProcessingPhoto] = useState<PhotoItem | null>(null)
+  const [isHarmonizing, setIsHarmonizing] = useState(false)
   const activeRunRef = useRef<GeminiRun | null>(null)
   const [connectionStatus, setConnectionStatus] = useState<RunStatus | null>(null)
   const [fallbackRequest, setFallbackRequest] = useState<FallbackRequest | null>(null)
@@ -178,6 +183,7 @@ export function App() {
     resolveFallback(false)
     activeRunRef.current = null
     setIsProcessing(false)
+    setIsHarmonizing(false)
     setCurrentProcessingPhoto(null)
   }
 
@@ -214,20 +220,23 @@ export function App() {
         updatePhoto(photo.id, { progress, statusMessage: statusMessage() })
       }, 150)
 
-      const analysis = await run.execute(
+      const diagnostics = measureImage(img)
+      const rawAnalysis = await run.execute(
         (signal) => GeminiService.analyzePhoto(photo.file, {
           apiKey: settings.geminiApiKey,
           styleProfile: settings.styleProfile,
           customInstruction: settings.customInstruction,
+          diagnostics,
           signal
         }),
         () => {
           updatePhoto(photo.id, { statusMessage: 'Analisando com o motor heurístico autorizado...' })
-          return analyzeImageLocally(img, settings.styleProfile, settings.customInstruction)
+          return analyzeImageLocally(img, settings.styleProfile, diagnostics)
         }
       )
       clearInterval(ticker)
       run.signal.throwIfAborted()
+      const analysis = calibrateAnalysis(rawAnalysis, diagnostics, settings.styleProfile, settings.autoEditStrength)
 
       updatePhoto(photo.id, {
         analysis, status: 'editing', statusMessage: 'Aplicando correções de balanço e exposição...', progress: 84
@@ -269,6 +278,42 @@ export function App() {
     }
   }
 
+  // This optional final pass never modifies originals, older batches, or manual edits.
+  const harmonizeProcessed = async (processed: PhotoItem[], run: GeminiRun) => {
+    const plan = planBatchHarmony(processed)
+    if (!plan.size) return
+    setIsHarmonizing(true)
+    setCurrentProcessingPhoto(null)
+    for (const photo of processed) {
+      if (run.signal.aborted) break
+      const analysis = plan.get(photo.id)
+      if (!analysis) continue
+      try {
+        const userAdjustments = photo.isOnlyAnalyzed ? photo.userAdjustments : analysis.recommended_edit
+        let editedUrl = photo.editedUrl
+        if (!photo.isOnlyAnalyzed) {
+          const img = new Image()
+          await new Promise<void>((resolve, reject) => {
+            img.onload = () => resolve()
+            img.onerror = () => reject(new Error('Prévia indisponível'))
+            img.src = photo.originalUrl
+          })
+          if (run.signal.aborted) break
+          editedUrl = ImageEditingService.generatePreviewUrl(img, userAdjustments, 800)
+        }
+        // A changed reference means this photo was independently edited after completion.
+        setPhotos(prev => prev.map(p =>
+          p.id === photo.id && p.status === 'completed' && p.analysis === photo.analysis &&
+          p.userAdjustments === photo.userAdjustments
+            ? { ...p, analysis, userAdjustments, editedUrl }
+            : p))
+      } catch {
+        // A failed preview must not invalidate a previously successful photo.
+      }
+      await new Promise(resolve => setTimeout(resolve, 0))
+    }
+  }
+
   // Every batch (including individual/batch retries) must pass the real image preflight.
   const handleStartProcessing = async (ids?: string[]) => {
     if (activeRunRef.current) return
@@ -289,14 +334,17 @@ export function App() {
       started = true
       const maxConcurrency = Math.max(1, Math.min(3, settings.maxConcurrency || 2))
       let currentIndex = 0
+      const processed: PhotoItem[] = []
       const runWorker = async () => {
         while (currentIndex < pendingPhotos.length && !run.signal.aborted) {
           const item = pendingPhotos[currentIndex++]
           setCurrentProcessingPhoto(item)
-          await processSinglePhoto(item, run)
+          const completed = await processSinglePhoto(item, run)
+          if (completed.status === 'completed' && !run.signal.aborted) processed.push(completed)
         }
       }
       await Promise.all(Array.from({ length: maxConcurrency }, () => runWorker()))
+      if (!run.signal.aborted && settings.batchConsistency && processed.length > 1) await harmonizeProcessed(processed, run)
     } catch (error) {
       if (!run.signal.aborted) run.stop(error instanceof Error ? error.message : 'Não foi possível iniciar o processamento.')
     } finally {
@@ -340,8 +388,8 @@ export function App() {
     try {
       await run.preflight((signal) => GeminiService.checkConnection(settings.geminiApiKey, signal))
       return await run.execute(
-        (signal) => GeminiService.reanalyzePhoto(photo.file, adjustments, feedback, settings.geminiApiKey, signal),
-        () => GeminiService.applyLocalReanalysis(adjustments, feedback)
+        (signal) => GeminiService.reanalyzePhoto(photo.file, adjustments, feedback, settings.geminiApiKey, signal, settings.styleProfile, photo.analysis?.diagnostics),
+        () => GeminiService.applyLocalReanalysis(adjustments, feedback, photo.analysis)
       )
     } catch (error) {
       if (run.signal.aborted) return null
@@ -457,7 +505,7 @@ export function App() {
   // Batch Export to ZIP
   const handleExportBatch = async () => {
     const completed = photos.filter((p) => p.status === 'completed')
-    if (completed.length === 0) return
+    if (activeRunRef.current || completed.length === 0) return
 
     setIsExporting(true)
     setExportProgress({ current: 0, total: completed.length, currentFilename: '', percentage: 0 })
@@ -517,7 +565,7 @@ export function App() {
         settings={settings}
         connectionStatus={connectionStatus}
         isProcessing={isProcessing}
-        onOpenSettings={() => setIsSettingsOpen(true)}
+        onOpenSettings={() => { setSettingsTab('api'); setIsSettingsOpen(true) }}
         onOpenHistory={() => setIsHistoryOpen(true)}
         onToggleTheme={handleToggleTheme}
         historyCount={history.length}
@@ -526,6 +574,11 @@ export function App() {
         onToggleViewMode={() => setViewMode((v) => (v === 'studio' ? 'grid' : 'studio'))}
       />
 
+      {isHarmonizing && (
+        <div role="status" className="px-4 py-2 text-center text-xs font-semibold border-b border-[var(--border-color)] bg-[var(--bg-subtle)] text-[var(--text-primary)]">
+          Harmonizando cores de fotografias com iluminação semelhante…
+        </div>
+      )}
       {/* Main View Area (Studio Editor is the primary editing workspace) */}
       <main className="flex-1 flex flex-col overflow-hidden">
         {photos.length === 0 ? (
@@ -544,14 +597,15 @@ export function App() {
             isProcessing={isProcessing}
             currentProcessingPhoto={photos.find((p) => p.id === currentProcessingPhoto?.id) || currentProcessingPhoto}
             settings={settings}
+            onOpenAnalysisSettings={() => { setSettingsTab('style'); setIsSettingsOpen(true) }}
             onSelectPhoto={(photo) => setSelectedPhoto(photo)}
             onUpdatePhotoAdjustments={handleUpdatePhotoAdjustments}
             onReanalyze={handleReanalyze}
             onApplyAdjustmentsToBatch={handleApplyAdjustmentsToBatch}
             onStartProcessing={() => handleStartProcessing()}
             onCancelProcessing={handleCancelProcessing}
-            onOpenExportModal={() => setIsExportModalOpen(true)}
-            onExportSinglePhoto={(photo) => ExportService.exportSinglePhoto(photo, settings)}
+            onOpenExportModal={() => { if (!activeRunRef.current) setIsExportModalOpen(true) }}
+            onExportSinglePhoto={(photo) => { if (!activeRunRef.current) void ExportService.exportSinglePhoto(photo, settings) }}
             onSwitchToGridView={() => setViewMode('grid')}
             onAddMorePhotos={handleFilesSelected}
             onRemovePhoto={handleRemovePhoto}
@@ -568,10 +622,11 @@ export function App() {
               exportProgress={exportProgress}
               currentProcessingPhoto={photos.find((p) => p.id === currentProcessingPhoto?.id) || currentProcessingPhoto}
               settings={settings}
+              onOpenAnalysisSettings={() => { setSettingsTab('style'); setIsSettingsOpen(true) }}
               onStartProcessing={() => handleStartProcessing()}
               onCancelProcessing={handleCancelProcessing}
               onExportBatch={handleExportBatch}
-              onOpenExportModal={() => setIsExportModalOpen(true)}
+              onOpenExportModal={() => { if (!activeRunRef.current) setIsExportModalOpen(true) }}
               onSwitchToStudioView={() => setViewMode('studio')}
               onClearBatch={handleClearBatch}
               onSelectPhoto={(photo) => {
@@ -629,12 +684,13 @@ export function App() {
       )}
 
       {/* Settings Modal */}
-      <SettingsModal
-        isOpen={isSettingsOpen}
+      {isSettingsOpen && <SettingsModal
+        isOpen={true}
+        initialTab={settingsTab}
         onClose={() => setIsSettingsOpen(false)}
         settings={settings}
         onSave={(updated) => handleUpdateSettings(updated)}
-      />
+      />}
 
       {/* History Modal */}
       <HistoryModal

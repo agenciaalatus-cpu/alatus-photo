@@ -1,5 +1,7 @@
-import type { AIAnalysisResult, PhotoAdjustments, StyleProfile } from '../types/photo.ts'
+import type { AIAnalysisResult, PhotoAdjustments, PhotoDiagnostics, StyleProfile } from '../types/photo.ts'
 import { requestGeminiAnalysis } from './geminiRequest.ts'
+import { SAFE_BOUNDS } from '../types/photo.ts'
+import { sliderKeys } from './editorialCalibration.ts'
 
 // Synthetic 96×64 color chart; no user photo is sent during preflight.
 const TEST_IMAGE = 'iVBORw0KGgoAAAANSUhEUgAAAGAAAABACAIAAABqVuVZAAAAiUlEQVR4nO3QMQ3AIABFQbxUCRN7UwX4YEIEOkgV1UlV/IHkXp6CK1e4Ee4LVwABAgQIECBAgAABAgQIECBAgAABAgQIECBAgAABAgQIECBAgAABOhjovWv0Nnf0vp7ogAABAgQIECBAgAABAgQIECBAgAABAgQIECBAgAABAgQIECBAgAAdDPQDKOlF/4TPxSkAAAAASUVORK5CYII='
@@ -9,6 +11,7 @@ export interface AnalyzeOptions {
   styleProfile?: StyleProfile
   customInstruction?: string
   signal?: AbortSignal
+  diagnostics?: PhotoDiagnostics
 }
 
 /**
@@ -107,7 +110,7 @@ export class GeminiService {
 
   /** Remote-only. The processing coordinator decides whether to offer local mode. */
   static async analyzePhoto(file: File, options: AnalyzeOptions = {}): Promise<AIAnalysisResult> {
-    const { apiKey, styleProfile = 'natural', customInstruction = '', signal } = options
+    const { apiKey, styleProfile = 'natural', customInstruction = '', signal, diagnostics } = options
     const { base64, mimeType } = await fileToBase64(file)
     return requestGeminiAnalysis('/api/analyze-photo', {
       apiKey: apiKey?.trim() || undefined,
@@ -115,6 +118,7 @@ export class GeminiService {
       mimeType,
       styleProfile,
       customInstruction,
+      diagnostics,
       filename: file.name
     }, signal)
   }
@@ -124,63 +128,78 @@ export class GeminiService {
     currentAdjustments: PhotoAdjustments,
     userFeedback: string,
     apiKey?: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    styleProfile: StyleProfile = 'natural',
+    diagnostics?: PhotoDiagnostics
   ): Promise<AIAnalysisResult> {
     const { base64, mimeType } = await fileToBase64(file)
-    return requestGeminiAnalysis('/api/reanalyze-photo', {
+    const result = await requestGeminiAnalysis('/api/reanalyze-photo', {
       apiKey: apiKey?.trim() || undefined,
       base64Image: base64,
       mimeType,
       currentAdjustments,
-      userFeedback
+      userFeedback,
+      styleProfile,
+      diagnostics
     }, signal, currentAdjustments)
+    return { ...result, style: styleProfile, diagnostics, harmonized: false }
   }
 
+  /** Explicitly limited keyword-based local revision; never claim semantic understanding. */
   static applyLocalReanalysis(
     currentAdjustments: PhotoAdjustments,
-    userFeedback: string
+    userFeedback: string,
+    previous?: AIAnalysisResult
   ): AIAnalysisResult {
-    const feedbackLower = userFeedback.toLowerCase()
+    const text = userFeedback.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     const updated = { ...currentAdjustments }
-
-    if (feedbackLower.includes('cinemat') || feedbackLower.includes('filme')) {
-      updated.contrast += 8
-      updated.shadows += 6
-      updated.temperature += 60
-      updated.vibrance += 5
-    } else if (feedbackLower.includes('natural') || feedbackLower.includes('menos')) {
-      updated.contrast = Math.round(updated.contrast * 0.6)
-      updated.saturation = Math.round(updated.saturation * 0.7)
-      updated.vibrance = Math.round(updated.vibrance * 0.7)
-      updated.sharpness = Math.round(updated.sharpness * 0.8)
-    } else if (feedbackLower.includes('amarel') || feedbackLower.includes('menos quente') || feedbackLower.includes('esfriar') || feedbackLower.includes('fria') || feedbackLower.includes('azul')) {
-      updated.temperature = Math.max(-1000, updated.temperature - 150)
-      // If still excessively warm, force into neutral/slightly cool zone
-      if (updated.temperature > 0) updated.temperature = -40
-    } else if (feedbackLower.includes('quente') || feedbackLower.includes('dourad')) {
-      updated.temperature = Math.min(1000, updated.temperature + 100)
-    } else if (feedbackLower.includes('clara') || feedbackLower.includes('exposi')) {
-      updated.exposure += 0.25
-    } else if (feedbackLower.includes('escura') || feedbackLower.includes('sub')) {
-      updated.exposure -= 0.25
-    } else if (feedbackLower.includes('nitidez') || feedbackLower.includes('nitid')) {
-      updated.sharpness = Math.min(100, updated.sharpness + 15)
+    let change = ''
+    if (/amarel|menos quente|esfri|fria|frio|neutraliz/.test(text)) {
+      updated.temperature -= 100
+      change = 'redução moderada da temperatura'
+    } else if (/quente|aquec|dourad/.test(text)) {
+      updated.temperature += 100
+      change = 'aumento moderado da temperatura'
+    } else if (/cinemat|filme/.test(text)) {
+      updated.contrast += 6; updated.highlights -= 8; updated.saturation -= 3
+      change = 'contraste e realces mais cinematográficos'
+    } else if (/natural|suav|menos satur/.test(text)) {
+      updated.contrast *= .8; updated.saturation *= .7; updated.vibrance *= .7; updated.sharpness *= .8
+      change = 'suavização de contraste, saturação e nitidez'
+    } else if (/escura|escurec|menos exposi/.test(text)) {
+      updated.exposure -= .2
+      change = 'redução da exposição'
+    } else if (/clara|clare|exposi/.test(text)) {
+      updated.exposure += .2
+      change = 'aumento da exposição'
+    } else if (/nitidez|nitid/.test(text)) {
+      updated.sharpness += 8
+      change = 'aumento moderado de nitidez'
+    } else if (/contraste|sombras/.test(text)) {
+      updated.contrast += 5
+      updated.shadows -= 4
+      change = 'contraste e sombras mais profundas'
     } else {
-      updated.contrast += 4
-      updated.vibrance += 6
+      throw new Error('O motor local não interpreta esse pedido livre. Use os controles manuais ou tente novamente com Gemini.')
     }
-
+    for (const key of sliderKeys) {
+      if (updated[key] === currentAdjustments[key]) continue
+      const bounds = SAFE_BOUNDS[key]
+      updated[key] = Math.max(bounds.min, Math.min(bounds.max, updated[key]))
+    }
     return {
-      image_type: 'portrait',
-      environment: 'indoor',
-      lighting: { quality: 'soft', exposure: 0, temperature: 'neutral' },
-      subject: { people: true, skin_visible: true },
-      composition: { quality: 'good', crop_recommended: false, straighten_degrees: 0 },
+      image_type: previous?.image_type || 'other',
+      environment: previous?.environment || 'mixed',
+      lighting: previous?.lighting || { quality: 'balanced', exposure: 0, temperature: 'neutral' },
+      subject: previous?.subject || { people: false, skin_visible: false },
+      composition: previous?.composition || { quality: 'good', crop_recommended: false, straighten_degrees: 0 },
       recommended_edit: updated,
-      style: 'custom',
-      confidence: 0.95,
-      reasoning_summary: `Reanálise aplicada: "${userFeedback}" refinando balanço e contraste.`,
-      simulated: true
+      style: previous?.style || 'custom',
+      confidence: .5,
+      reasoning_summary: `Revisão por regra do motor local: ${change}. Não houve nova análise visual da IA.`,
+      simulated: true,
+      diagnostics: previous?.diagnostics,
+      harmonized: false
     }
   }
 }

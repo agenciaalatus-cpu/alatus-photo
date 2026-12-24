@@ -1,4 +1,5 @@
 import { AppSettings, BatchSession, UsageStats } from '../types/photo'
+import { normalizeProfile } from '../../shared/photoProfiles.js'
 import { IndexedDbService } from './indexedDbService'
 
 const SETTINGS_KEY = 'ai_photo_editor_settings_v1'
@@ -8,6 +9,8 @@ const USAGE_KEY = 'ai_photo_editor_usage_v1'
 export const DEFAULT_SETTINGS: AppSettings = {
   geminiApiKey: '',
   styleProfile: 'natural',
+  autoEditStrength: 85,
+  batchConsistency: true,
   customInstruction: 'Fotos com estética natural, pele realista e refinamento de altas luzes e sombras.',
   autoEditMode: true,
   analysisOnlyMode: false,
@@ -34,7 +37,11 @@ export class StorageService {
     try {
       const stored = localStorage.getItem(SETTINGS_KEY)
       if (stored) {
-        return { ...DEFAULT_SETTINGS, ...JSON.parse(stored) }
+        const merged = { ...DEFAULT_SETTINGS, ...JSON.parse(stored) }
+        merged.styleProfile = normalizeProfile(merged.styleProfile)
+        merged.autoEditStrength = Number.isFinite(merged.autoEditStrength) ? Math.max(0, Math.min(100, merged.autoEditStrength)) : DEFAULT_SETTINGS.autoEditStrength
+        merged.batchConsistency = typeof merged.batchConsistency === 'boolean' ? merged.batchConsistency : DEFAULT_SETTINGS.batchConsistency
+        return merged
       }
     } catch (e) {
       console.error('Erro ao carregar configurações do storage:', e)
