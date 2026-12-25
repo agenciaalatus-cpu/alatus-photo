@@ -43,11 +43,14 @@ test('reamostra curvas Adobe e preserva identidade',()=>{
   assert.deepEqual(resampleXmpCurve(['0, 0','128, 160','255, 255']),{points:[0,31,63,81,100],approximate:true})
   assert.deepEqual(resampleXmpCurve(['0, 0','64, 77','128, 133','191, 204','255, 255']),{points:[0,30,52,80,100],approximate:false})
   const p=preset({ToneCurvePV2012:['0, 5','150, 155','255, 250'],ToneCurvePV2012Blue:['0, 20','100, 10','255, 255']})
-  assert.ok(p.advanced.curves.rgb);assert.equal(p.advanced.curves.blue,undefined);assert.match(p.notes.join(' '),/reamostradas/);assert.match(p.notes.join(' '),/não monotônicas/)
+  assert.ok(p.advanced.curves.rgb);assert.ok(p.advanced.curves.blue);assert.deepEqual(p.develop.pointCurves.blue,[[0,20],[100,10],[255,255]]);assert.match(p.notes.join(' '),/Curvas originais preservadas/)
   for(const v of [[],['0, 0','0, 50'],['-1, 0','255, 255'],['0, 10','255, NaN'],['0, 0','255, 250, 1'], '0, 0'])assert.equal(resampleXmpCurve(v),null)
 })
-test('recusa perfis, P&B e arquivos sem ajustes compatíveis',()=>{
-  for(const fields of [{PresetType:'Look',Saturation:'10'},{Treatment:'Black & White',Contrast2012:'10'},{ConvertToGrayscale:'True',Saturation:'10'},{CameraProfile:'Adobe Color'},{Temperature:'5500'},{Saturation:'1,5'},{ToneCurvePV2012:['0, 10','255, 0']}])assert.throws(()=>preset(fields))
+test('recusa perfis e arquivos sem ajustes compatíveis; aceita P&B e curvas livres',()=>{
+  for(const fields of [{PresetType:'Look',Saturation:'10'},{CameraProfile:'Adobe Color'},{Temperature:'5500'},{Saturation:'1,5'},{ToneCurvePV2012:['0, 10','0, 0']}])assert.throws(()=>preset(fields))
+  assert.equal(preset({Treatment:'Black & White',Contrast2012:'10'}).develop.monochrome,true)
+  assert.equal(preset({ConvertToGrayscale:'True',Saturation:'10'}).develop.monochrome,true)
+  assert.deepEqual(preset({ToneCurvePV2012:['0, 10','255, 0']}).develop.pointCurves.rgb,[[0,10],[255,0]])
   assert.throws(()=>readXmpFields('<!DOCTYPE x [<!ENTITY e SYSTEM "file:///secret">]><x/>'),/não permitidas/)
   assert.throws(()=>readXmpFields(''),/vazio/)
 })

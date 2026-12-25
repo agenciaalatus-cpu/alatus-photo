@@ -1,3 +1,4 @@
+import {parseDevelop,type DevelopEffects} from './developEffects.ts'
 import type { PhotoItem, PhotoAdjustments, AIAnalysisResult, ReviewMark } from '../types/photo.ts'
 import { normalizeAdvancedColor } from '../../shared/advancedColor.js'
 import { MAX_MASKS, normalizeMasks } from './localMasks.ts'
@@ -6,7 +7,7 @@ import { DEFAULT_ADJUSTMENTS } from '../types/photo.ts'
 export const ADJUSTMENT_GROUPS = {
   light: { label: 'Luz e contraste', keys: ['exposure','contrast','highlights','shadows','whites','blacks'] },
   color: { label: 'Cor e balanço de branco', keys: ['temperature','tint','saturation','vibrance'] },
-  advanced: { label: 'Curvas, HSL e color grading', keys: [] },
+  advanced: { label: 'Cor avançada e acabamento', keys: [] },
   detail: { label: 'Nitidez e ruído', keys: ['sharpness','noise_reduction'] },
   geometry: { label: 'Rotação', keys: ['rotation'] },
   selective: { label: 'Máscaras tonais e de cor (sem posições)', keys: [] }
@@ -61,8 +62,22 @@ export function resolveScope(photos: readonly PhotoItem[], ids?: readonly string
 }
 export function mergeAdjustmentGroups(source: PhotoAdjustments, target: PhotoAdjustments, groups: readonly AdjustmentGroup[]) {
   const next = { ...target }
+  const from=parseDevelop(source.develop),finish=parseDevelop(target.develop)
+  const detailKeys=['sharpenRadius','sharpenDetail','sharpenMasking','luminanceDetail','luminanceContrast','colorNoise','colorNoiseDetail','colorNoiseSmoothness'] as const
+  const copyDetail=()=>{
+    for(const k of detailKeys){delete finish[k];if(from[k]!==undefined)finish[k]=from[k]}
+  }
   for (const group of groups) {
-    if(group==='advanced'){next.advancedColor=source.advancedColor?normalizeAdvancedColor(source.advancedColor):undefined;continue}
+    if(group==='advanced'){
+      next.advancedColor=source.advancedColor?normalizeAdvancedColor(source.advancedColor):undefined
+      // Style effects copy independently of saturation scale and basic detail settings.
+      const preserve=['fullSaturation',...detailKeys] as const
+      for(const key of Object.keys(finish) as (keyof DevelopEffects)[])if(!preserve.includes(key as typeof preserve[number]))delete finish[key]
+      const style={...from};for(const key of preserve)delete style[key]
+      Object.assign(finish,style);continue
+    }
+    if(group==='color'){delete finish.fullSaturation;if(from.fullSaturation!==undefined)finish.fullSaturation=from.fullSaturation}
+    if(group==='detail')copyDetail()
     if(group==='selective'){
       const local=normalizeMasks(target.masks).filter(m=>m.kind==='region')
       const portable=normalizeMasks(source.masks).filter(m=>m.kind!=='region')
@@ -71,11 +86,13 @@ export function mergeAdjustmentGroups(source: PhotoAdjustments, target: PhotoAdj
     }
     for (const key of ADJUSTMENT_GROUPS[group].keys) next[key] = source[key] ?? DEFAULT_ADJUSTMENTS[key] ?? 0
   }
+  if(Object.keys(finish).length)next.develop=parseDevelop(finish);else if(next.develop)delete next.develop
   return next
 }
 export function sameAdjustments(a: PhotoAdjustments,b: PhotoAdjustments) {
   return (Object.keys(DEFAULT_ADJUSTMENTS) as Array<keyof PhotoAdjustments>).every(k => (a[k] ?? DEFAULT_ADJUSTMENTS[k]) === (b[k] ?? DEFAULT_ADJUSTMENTS[k])) &&
     JSON.stringify(normalizeAdvancedColor(a.advancedColor)) === JSON.stringify(normalizeAdvancedColor(b.advancedColor)) &&
+    JSON.stringify(parseDevelop(a.develop)) === JSON.stringify(parseDevelop(b.develop)) &&
     JSON.stringify(a.crop ?? null) === JSON.stringify(b.crop ?? null) &&
     JSON.stringify(normalizeMasks(a.masks)) === JSON.stringify(normalizeMasks(b.masks))
 }

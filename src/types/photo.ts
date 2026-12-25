@@ -75,6 +75,8 @@ export interface PhotoAdjustments {
 
   // Advanced color, optional for backwards compatibility with saved sessions.
   advancedColor?: AdvancedColor
+  /** Explicit imported/manual development controls. */
+  develop?: import('../services/developEffects.ts').DevelopEffects
 
   // Details
   sharpness: number      // 0 to 100

@@ -1,17 +1,18 @@
+import {parseDevelop,developHalo} from './developEffects.ts'
 import type { PhotoAdjustments } from '../types/photo.ts'
 import { activeMasks, localAdjustment, maskCoordinateMapper, maskWeight, type MaskSpace } from './localMasks.ts'
 import { processPhotographicPixels } from './photographicEngine.ts'
 
 /** Total sequential neighborhood radius. Halo covers global and every local pass. */
 export function processingHalo(adjustments:PhotoAdjustments):number{
-  const radius=(a:PhotoAdjustments)=>Number(Number.isFinite(a.noise_reduction)&&a.noise_reduction>0)+Number(Number.isFinite(a.sharpness)&&a.sharpness>0)
+  const radius=(a:PhotoAdjustments)=>{const d=parseDevelop(a.develop);return developHalo(d)+Number(Number.isFinite(a.noise_reduction)&&a.noise_reduction>0)+(Number.isFinite(a.sharpness)&&a.sharpness>0?Math.max(1,Math.ceil(d.sharpenRadius??1)):0)}
   return radius(adjustments)+activeMasks(adjustments).reduce((sum,m)=>sum+radius(localAdjustment(m)),0)
 }
 export function processSelectivePixels(data:Uint8ClampedArray,width:number,height:number,adjustments:PhotoAdjustments,space:MaskSpace={width,height}){
   const masks=activeMasks(adjustments)
-  if(!masks.length){processPhotographicPixels(data,width,height,adjustments);return}
+  if(!masks.length){processPhotographicPixels(data,width,height,adjustments,space);return}
   const guide=data.slice()
-  processPhotographicPixels(data,width,height,adjustments)
+  processPhotographicPixels(data,width,height,adjustments,space)
   const coordinate=maskCoordinateMapper(space)
   // Sequential compositing: each mask sees previous edits, while its weights remain on the original.
   for(const mask of masks){
