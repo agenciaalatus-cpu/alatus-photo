@@ -1,3 +1,4 @@
+import {DEVELOP_BOUNDS,parseDevelop,samplePointCurve,type DevelopEffects,type DevelopKey} from '../services/developEffects'
 import { useId,useRef,useState,type ReactNode } from 'react'
 import { RotateCcw,Save,Trash2,Download,Upload,Loader2 } from 'lucide-react'
 import type { AdvancedColor,CurveChannel,HslBand,GradeZone,ColorTriplet,PhotoAdjustments } from '../types/photo'
@@ -14,32 +15,33 @@ const curveColors:Record<CurveChannel,string>={rgb:'#d1d5db',red:'#ef7777',green
 const bandLabels:Record<HslBand,string>={red:'Vermelho',orange:'Laranja',yellow:'Amarelo',green:'Verde',aqua:'Ciano',blue:'Azul',purple:'Roxo',magenta:'Magenta'}
 const bandColors:Record<HslBand,string>={red:'#eb5359',orange:'#ea953e',yellow:'#e5ca49',green:'#54b66a',aqua:'#48b8c3',blue:'#548bea',purple:'#9362db',magenta:'#d961ad'}
 const zoneLabels:Record<GradeZone,string>={shadows:'Sombras',midtones:'Meios-tons',highlights:'Realces'}
-type Section='basic'|'curves'|'hsl'|'grading'|'presets'
-const sections:readonly [Section,string][]=[['basic','Básico'],['curves','Curvas'],['hsl','HSL'],['grading','Grading'],['presets','Presets']]
+type Section='basic'|'curves'|'hsl'|'grading'|'finish'|'presets'
+const sections:readonly [Section,string][]=[['basic','Básico'],['curves','Curvas'],['hsl','HSL'],['grading','Grading'],['finish','Pro'],['presets','Presets']]
 const selectStyle='w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-app)] px-3 py-2.5 text-sm'
 const activeClass='!border-[#FFC72C] !bg-[var(--bg-surface)]'
-function Slider({label,value,min,max,unit='',disabled,onChange}:{label:string;value:number;min:number;max:number;unit?:string;disabled:boolean;onChange:(v:number)=>void}){
+function Slider({label,value,min,max,unit='',step=1,disabled,onChange}:{label:string;value:number;min:number;max:number;unit?:string;step?:number;disabled:boolean;onChange:(v:number)=>void}){
   const id=useId()
-  return <div className="min-w-0 space-y-1"><div className="flex items-center justify-between gap-2"><label htmlFor={id} className="text-sm font-medium">{label}</label><output htmlFor={id} className="font-mono text-sm tabular-nums text-[var(--text-primary)]">{value}{unit}</output></div><input id={id} className="studio-range w-full" type="range" step={1} min={min} max={max} value={value} disabled={disabled} onChange={e=>onChange(Number(e.target.value))}/></div>
+  return <div className="min-w-0 space-y-1"><div className="flex items-center justify-between gap-2"><label htmlFor={id} className="text-sm font-medium">{label}</label><output htmlFor={id} className="font-mono text-sm tabular-nums text-[var(--text-primary)]">{value}{unit}</output></div><input id={id} className="studio-range w-full" type="range" step={step} min={min} max={max} value={value} disabled={disabled} onChange={e=>onChange(Number(e.target.value))}/></div>
 }
 
-function Curves({value,disabled,onChange}:{value:AdvancedColor;disabled:boolean;onChange:(v:AdvancedColor,key?:string)=>void}){
+function Curves({value,develop,disabled,onChange}:{value:AdvancedColor;develop:DevelopEffects;disabled:boolean;onChange:(v:AdvancedColor,key?:string)=>void}){
   const [channel,setChannel]=useState<CurveChannel>('rgb')
   const [point,setPoint]=useState(2)
   const dragging=useRef<number|null>(null)
   const points=value.curves[channel]
+  const imported=develop.pointCurves?.[channel]
   const min=point===0?0:points[point-1],max=point===4?100:points[point+1]
   const changePoint=(index:number,next:number)=>{
     const curve=[...points];curve[index]=Math.round(clamp(next,index===0?0:curve[index-1],index===4?100:curve[index+1]))
     onChange({...value,curves:{...value.curves,[channel]:curve}},'curve-'+channel+'-'+index)
   }
-  const path=Array.from({length:81},(_,i)=>{const x=i/80;return (i?'L':'M')+(10+x*240).toFixed(2)+' '+(250-sampleToneCurve(points,x)*240).toFixed(2)}).join(' ')
+  const path=Array.from({length:81},(_,i)=>{const x=i/80;return (i?'L':'M')+(10+x*240).toFixed(2)+' '+(250-(imported?samplePointCurve(imported,x):sampleToneCurve(points,x))*240).toFixed(2)}).join(' ')
   const position=(svg:SVGSVGElement,clientX:number,clientY:number)=>{
     const rect=svg.getBoundingClientRect(),size=Math.min(rect.width,rect.height),left=rect.left+(rect.width-size)/2,top=rect.top+(rect.height-size)/2
     return {index:Math.round(clamp(((clientX-left)/size*260-10)/60,0,4)),output:clamp((250-(clientY-top)/size*260)/2.4,0,100)}
   }
   return <div className="space-y-4">
-    <div className="flex items-center justify-between gap-2"><h3 className="text-sm font-semibold">Curvas de tons</h3><button className={buttonClass} disabled={disabled} onClick={()=>onChange({...value,curves:{...value.curves,[channel]:[...CURVE_INPUTS]}})}><RotateCcw className="w-3.5 h-3.5"/>Zerar canal</button></div>
+    <div className="flex items-center justify-between gap-2"><h3 className="text-sm font-semibold">Curvas de tons</h3><button className={buttonClass} disabled={disabled} onClick={()=>onChange({...value,curves:{...value.curves,[channel]:[...CURVE_INPUTS]}},'curve-'+channel+'-reset')}><RotateCcw className="w-3.5 h-3.5"/>Zerar canal</button></div>
     <div className="grid grid-cols-4 gap-1.5">{CURVE_CHANNELS.map(k=><button key={k} className={buttonClass+' !px-1 '+(channel===k?activeClass:'')} aria-pressed={channel===k} onClick={()=>setChannel(k)}><span style={{background:curveColors[k]}} className="w-2 h-2 rounded-full shrink-0"/><span className="truncate">{curveLabels[k]}</span></button>)}</div>
     <div className="rounded-xl bg-[#14191f] border border-[var(--border-color)] p-2">
       <svg viewBox="0 0 260 260" aria-label={'Curva '+curveLabels[channel]+': arraste os pontos; controles de teclado abaixo'} role="img" className="w-full max-h-[270px] touch-none select-none mx-auto" onPointerDown={e=>{
@@ -56,6 +58,7 @@ function Curves({value,disabled,onChange}:{value:AdvancedColor;disabled:boolean;
     </div>
     <div className="grid grid-cols-5 gap-1.5">{CURVE_INPUTS.map((v,i)=><button key={v} className={buttonClass+' !px-1 '+(point===i?activeClass:'')} aria-pressed={point===i} aria-label={'Selecionar ponto de entrada '+v+'%'} onClick={()=>setPoint(i)}>{v}%</button>)}</div>
     <Slider label={'Saída do ponto '+CURVE_INPUTS[point]+'%'} min={min} max={max} unit="%" value={points[point]} disabled={disabled||min===max} onChange={v=>changePoint(point,v)}/>
+    {imported&&<p className="text-xs text-amber-500">Curva XMP original: {imported.length} pontos. Mover um controle ou zerar o canal substitui a curva importada pelos 5 pontos manuais.</p>}
     <p className="text-xs text-[var(--text-secondary)]">RGB altera a luminância; os canais individuais alteram as cores. Arraste os cinco pontos ou use o controle numérico.</p>
   </div>
 }
@@ -100,11 +103,31 @@ function Grading({value,disabled,onChange}:{value:AdvancedColor;disabled:boolean
   </div>
 }
 
+const proGroups:readonly {label:string;controls:readonly [DevelopKey,string,number][]}[]=[
+  {label:'Presença e atmosfera',controls:[['texture','Textura',0],['clarity','Claridade',0],['dehaze','Desembaçar',0]]},
+  {label:'Calibração RGB',controls:[['redHue','Matiz do vermelho primário',0],['redSat','Saturação do vermelho primário',0],['greenHue','Matiz do verde primário',0],['greenSat','Saturação do verde primário',0],['blueHue','Matiz do azul primário',0],['blueSat','Saturação do azul primário',0],['shadowTint','Matiz das sombras',0]]},
+  {label:'Curva paramétrica',controls:[['parametricShadows','Sombras',0],['parametricDarks','Escuros',0],['parametricLights','Claros',0],['parametricHighlights','Realces',0],['shadowSplit','Divisão das sombras',25],['midtoneSplit','Divisão média',50],['highlightSplit','Divisão dos realces',75]]},
+  {label:'Color grading',controls:[['gradeBalance','Balanço',0],['gradeBlending','Mesclagem',50],['globalHue','Matiz global',0],['globalSat','Saturação global',0],['globalLum','Luminosidade global',0]]},
+  {label:'Acabamento',controls:[['vignette','Vinheta',0],['vignetteMidpoint','Ponto médio',50],['postVignette','Vinheta pós-corte',0],['postMidpoint','Ponto médio pós-corte',50],['postFeather','Suavidade',50],['grain','Granulação',0],['grainSize','Tamanho do grão',25],['grainRoughness','Aspereza do grão',50]]},
+  {label:'Detalhes avançados',controls:[['sharpenRadius','Raio da nitidez',1],['sharpenDetail','Detalhe da nitidez',25],['sharpenMasking','Máscara de nitidez',0],['luminanceDetail','Detalhe do ruído de luminância',50],['luminanceContrast','Contraste do ruído de luminância',0],['colorNoise','Redução de ruído de cor',0],['colorNoiseDetail','Detalhe do ruído de cor',50],['colorNoiseSmoothness','Suavidade do ruído de cor',50]]}
+]
+function ProDevelop({value,disabled,onChange}:{value:DevelopEffects;disabled:boolean;onChange:(v:DevelopEffects,key?:string)=>void}){
+  return <div className="space-y-3">
+    <div className="flex items-center justify-between gap-2"><h3 className="text-sm font-semibold">Revelação Pro</h3><button className={buttonClass} disabled={disabled} onClick={()=>onChange(value.pointCurves?{pointCurves:value.pointCurves}:{})}><RotateCcw className="w-3.5 h-3.5"/>Zerar Pro</button></div>
+    <p className="text-xs text-[var(--text-secondary)]">Controles de acabamento e parâmetros adicionais XMP. Ajustes de câmera e Lightroom são aproximações em sRGB.</p>
+    <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={value.monochrome??false} disabled={disabled} onChange={e=>onChange({...value,monochrome:e.target.checked},'monochrome')}/>Preto e branco</label>
+    <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={value.fullSaturation??false} disabled={disabled} onChange={e=>onChange({...value,fullSaturation:e.target.checked},'fullSaturation')}/>Saturação de alcance completo (−50 = cinza)</label>
+    {value.monochrome&&<details className="rounded-lg border border-[var(--border-color)] p-3 space-y-3"><summary className="cursor-pointer text-sm font-semibold">Misturador P&B</summary>{HSL_BANDS.map(k=><Slider key={k} label={bandLabels[k]} min={-100} max={100} value={value.bwMix?.[k]??0} disabled={disabled} onChange={v=>onChange({...value,bwMix:{...value.bwMix,[k]:v}},'bw-'+k)}/>)}</details>}
+    {proGroups.map((group,i)=><details key={group.label} className="rounded-lg border border-[var(--border-color)] p-3 space-y-3" open={i===0?true:undefined}><summary className="cursor-pointer text-sm font-semibold">{group.label}</summary>{group.controls.map(([key,label,fallback])=><Slider key={key} label={label} min={DEVELOP_BOUNDS[key][0]} max={DEVELOP_BOUNDS[key][1]} step={key==='sharpenRadius'?.1:1} value={value[key]??fallback} disabled={disabled} onChange={v=>onChange({...value,[key]:v},key)}/>)}</details>)}
+  </div>
+}
+
 function Presets({adjustments,photoId,photoIds,selection,disabled,onApply}:{adjustments:PhotoAdjustments;photoId:string;photoIds:string[];selection:ReadonlySet<string>;disabled:boolean;onApply:(p:ColorPreset,ids:string[])=>void}){
   const [presets,setPresets]=useState(()=>{try{return loadColorPresets(window.localStorage)}catch{return []}})
   const [selectedId,setSelectedId]=useState('')
   const [name,setName]=useState('')
   const [scope,setScope]=useState<'current'|'selected'|'all'>('current')
+  const [presetMode,setPresetMode]=useState<'faithful'|'protect'>('faithful')
   const [message,setMessage]=useState('')
   const [confirmDelete,setConfirmDelete]=useState(false)
   const [importing,setImporting]=useState(false)
@@ -170,7 +193,7 @@ function Presets({adjustments,photoId,photoIds,selection,disabled,onApply}:{adju
     }catch{setMessage('Não foi possível gerar o arquivo de preset.')}
   }
   return <div className="space-y-4">
-    <div><h3 className="text-sm font-semibold">Meus presets</h3><p className="text-xs text-[var(--text-secondary)] mt-1">Salve seus estilos ou importe presets do Lightroom (.xmp). Os novos estilos do Alatus preservam a exposição, balanço de branco, detalhes e máscaras de cada foto. Presets importados podem incluir ajustes de luz e detalhes.</p></div>
+    <div><h3 className="text-sm font-semibold">Meus presets</h3><p className="text-xs text-[var(--text-secondary)] mt-1">Salve seus estilos ou importe presets do Lightroom (.xmp). Os estilos do Alatus preservam exposição, balanço de branco, intensidade básica de nitidez/ruído e máscaras. Presets importados podem incluir ajustes de luz, detalhes e acabamento. Reimporte seus XMP para aproveitar a conversão Pro.</p></div>
     <div className="rounded-lg border border-[var(--border-color)] p-3 space-y-2">
       <label className="text-sm font-medium block">Nome do novo preset<input className={selectStyle+' mt-1.5'} disabled={busy} value={name} maxLength={60} placeholder="Ex.: Aviva Church – Natural" onChange={e=>setName(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!busy){e.preventDefault();save()}}}/></label>
       <button className={primaryClass+' w-full'} disabled={busy||!name.trim()||presets.length>=MAX_COLOR_PRESETS} onClick={save}><Save className="w-4 h-4"/>Salvar estilo desta foto</button>
@@ -179,9 +202,10 @@ function Presets({adjustments,photoId,photoIds,selection,disabled,onApply}:{adju
     </div>
     {importErrors.length>0&&<details className="rounded-lg border border-amber-500/35 p-3 text-xs" open><summary className="cursor-pointer font-semibold text-amber-500">{importErrors.length} aviso(s) na importação</summary><ul className="list-disc pl-4 mt-2 space-y-1 break-words">{importErrors.map((e,i)=><li key={i}>{e}</li>)}</ul></details>}
     <label className="block text-sm font-medium">Preset salvo<select className={selectStyle+' mt-1.5'} disabled={busy} value={selectedId} onChange={e=>{setSelectedId(e.target.value);setConfirmDelete(false);setMessage('')}}><option value="">Selecione um preset</option>{presets.map(p=><option key={p.id} value={p.id}>{p.name}{isLightroomPreset(p)?' · Lightroom':''}</option>)}</select></label>
-    {active&&isLightroomPreset(active)&&<div className="rounded-lg border border-[var(--border-color)] p-3 space-y-2"><p className="text-sm font-semibold">Preset Lightroom · conversão parcial</p><p className="text-xs text-[var(--text-secondary)]">{Object.keys(active.basic).length} controles básicos e {Object.keys(active.advanced.curves??{}).length} curvas, {Object.keys(active.advanced.hsl??{}).length} faixas HSL, {Object.keys(active.advanced.grading??{}).length} faixas de grading. Controles ausentes são preservados.</p>{Object.keys(active.basic).some(k=>!['contrast','saturation','vibrance'].includes(k))&&<p className="text-xs text-amber-500">Este preset inclui ajustes de luz ou detalhes. Revise a foto antes de aplicar em lote.</p>}{active.notes.length>0&&<details className="text-xs text-[var(--text-secondary)]"><summary className="cursor-pointer font-semibold">Compatibilidade e ajustes ignorados ({active.notes.length})</summary><ul className="list-disc pl-4 mt-2 space-y-1 break-words">{active.notes.map((note,i)=><li key={i}>{note}</li>)}</ul></details>}</div>}
+    {active&&isLightroomPreset(active)&&<div className="rounded-lg border border-[var(--border-color)] p-3 space-y-2"><p className="text-sm font-semibold">Preset Lightroom · conversão Pro</p><p className="text-xs text-[var(--text-secondary)]">{Object.keys(active.basic).length} controles básicos e {Object.keys(active.advanced.curves??{}).length} curvas, {Object.keys(active.advanced.hsl??{}).length} faixas HSL, {Object.keys(active.advanced.grading??{}).length} faixas de grading e {Object.keys(active.develop??{}).length} grupos/controles adicionais Pro. Controles ausentes são preservados.</p>{Object.keys(active.basic).some(k=>!['contrast','saturation','vibrance'].includes(k))&&<p className="text-xs text-amber-500">Este preset inclui ajustes de luz ou detalhes. Revise a foto antes de aplicar em lote.</p>}{active.notes.length>0&&<details className="text-xs text-[var(--text-secondary)]"><summary className="cursor-pointer font-semibold">Compatibilidade e ajustes ignorados ({active.notes.length})</summary><ul className="list-disc pl-4 mt-2 space-y-1 break-words">{active.notes.map((note,i)=><li key={i}>{note}</li>)}</ul></details>}</div>}
+    {active&&isLightroomPreset(active)&&<label className="block text-sm font-medium">Modo de aplicação<select className={selectStyle+' mt-1.5'} disabled={busy} value={presetMode} onChange={e=>setPresetMode(e.target.value as typeof presetMode)}><option value="faithful">Fiel aos ajustes XMP</option><option value="protect">Preservar proteção de pele</option></select><span className="block mt-1 text-xs text-[var(--text-secondary)]">{presetMode==='faithful'?'Não reduz os efeitos cromáticos do preset por proteção de pele. Não é uma reprodução do perfil Adobe.':'Mantém a proteção cromática existente da foto nas curvas, HSL e grading.'}</span></label>}
     <label className="block text-sm font-medium">Aplicar em<select className={selectStyle+' mt-1.5'} disabled={busy} value={scope} onChange={e=>setScope(e.target.value as typeof scope)}><option value="current">Foto atual</option><option value="selected">Fotos selecionadas ({photoIds.filter(id=>selection.has(id)).length})</option><option value="all">Lote inteiro ({photoIds.length})</option></select></label>
-    <button className={primaryClass+' w-full'} disabled={busy||!active||!ids.length} onClick={()=>{if(active){onApply(active,ids);setMessage('Pronto. Você pode desfazer o preset no histórico de edição.')}}}>Aplicar a {ids.length} foto(s)</button>
+    <button className={primaryClass+' w-full'} disabled={busy||!active||!ids.length} onClick={()=>{if(active){onApply(isLightroomPreset(active)&&presetMode==='faithful'?{...active,advanced:{...active.advanced,skinProtection:0}}:active,ids);setMessage('Pronto. Você pode desfazer o preset no histórico de edição.')}}}>Aplicar a {ids.length} foto(s)</button>
     {active&&<div className="space-y-2 border-t border-[var(--border-color)] pt-3">
       <div className="studio-control-grid"><button className={buttonClass+' w-full'} disabled={busy} onClick={()=>download('xmp')}><Download className="w-4 h-4"/>Exportar Lightroom (.xmp)</button><button className={buttonClass+' w-full'} disabled={busy} onClick={()=>download('json')}><Download className="w-4 h-4"/>Backup Alatus (.json)</button></div>
       <p className="text-xs text-[var(--text-secondary)]">XMP transfere somente parâmetros compatíveis. Os motores são diferentes e a aparência pode variar; proteção de pele, perfis, máscaras e balanço de branco absoluto não são exportados. JSON conserva o preset completo do Alatus.</p>
@@ -193,20 +217,22 @@ function Presets({adjustments,photoId,photoIds,selection,disabled,onApply}:{adju
   </div>
 }
 
-export function AdvancedColorPanel({adjustments,disabled,onChange,children,photoId,photoIds,selection,onApplyPreset}:{adjustments:PhotoAdjustments;disabled:boolean;onChange:(v:AdvancedColor,key?:string)=>void;children:ReactNode;photoId:string;photoIds:string[];selection:ReadonlySet<string>;onApplyPreset:(p:ColorPreset,ids:string[])=>void}){
+export function AdvancedColorPanel({adjustments,disabled,onChange,onDevelopChange,children,photoId,photoIds,selection,onApplyPreset}:{adjustments:PhotoAdjustments;disabled:boolean;onChange:(v:AdvancedColor,key?:string)=>void;onDevelopChange:(v:DevelopEffects,key?:string)=>void;children:ReactNode;photoId:string;photoIds:string[];selection:ReadonlySet<string>;onApplyPreset:(p:ColorPreset,ids:string[])=>void}){
   const [section,setSection]=useState<Section>('basic')
   const value=normalizeAdvancedColor(adjustments.advancedColor)
+  const develop=parseDevelop(adjustments.develop)
   return <div className="space-y-4">
     <div className="flex flex-wrap gap-1.5" aria-label="Ferramentas de cor">{sections.map(([id,label])=><button key={id} className={buttonClass+' flex-1 !px-2 '+(section===id?activeClass:'')} aria-pressed={section===id} onClick={()=>setSection(id)}>{label}</button>)}</div>
     {section==='basic'&&children}
-    {section==='curves'&&<Curves value={value} disabled={disabled} onChange={onChange}/>}
+    {section==='curves'&&<Curves value={value} develop={develop} disabled={disabled} onChange={onChange}/>}
     {section==='hsl'&&<Hsl value={value} disabled={disabled} onChange={onChange}/>}
     {section==='grading'&&<Grading value={value} disabled={disabled} onChange={onChange}/>}
+    {section==='finish'&&<ProDevelop value={develop} disabled={disabled} onChange={onDevelopChange}/>}
     {section==='presets'&&<Presets adjustments={adjustments} photoId={photoId} photoIds={photoIds} selection={selection} disabled={disabled} onApply={onApplyPreset}/>}
-    {section!=='presets'&&<div className="border-t border-[var(--border-color)] pt-4 space-y-2">
+    {section!=='presets'&&section!=='finish'&&<div className="border-t border-[var(--border-color)] pt-4 space-y-2">
       <Slider label="Proteção cromática de pele" value={value.skinProtection} min={0} max={100} unit="%" disabled={disabled} onChange={v=>onChange({...value,skinProtection:v},'skin-protection')}/>
       <p className="text-xs text-[var(--text-secondary)]">Reduz mudanças cromáticas das curvas por canal, HSL e grading em cores quentes semelhantes à pele. Não identifica pessoas; pode proteger objetos e luzes quentes. Não altera luminosidade por tonalidade da pele.</p>
-      <button className={buttonClass+' w-full'} disabled={disabled} onClick={()=>onChange(normalizeAdvancedColor(undefined))}><RotateCcw className="w-3.5 h-3.5"/>Restaurar somente cor avançada</button>
+      <button className={buttonClass+' w-full'} disabled={disabled} onClick={()=>onChange(normalizeAdvancedColor(undefined),'advanced-reset')}><RotateCcw className="w-3.5 h-3.5"/>Restaurar curvas, HSL e grading por faixa</button>
     </div>}
   </div>
 }

@@ -1,3 +1,6 @@
+import {parseDevelop} from './developEffects.ts'
+import {applyDevelopCalibration,applyDevelopTone,applyDevelopSaturation,applyLocalPresence,applyColorNoise,applyDevelopFinish} from './developEngine.ts'
+import type {MaskSpace} from './localMasks.ts'
 import type { PhotoAdjustments } from '../types/photo.ts'
 import { applyAdvancedColor } from './advancedColorEngine.ts'
 
@@ -61,7 +64,7 @@ export function applyPhotographicTone(data: Uint8ClampedArray, a: PhotoAdjustmen
   const ev = safe(a.exposure, -2, 2)
   const temperature = safe(a.temperature, -1000, 1000) / 1000
   const tint = safe(a.tint, -50, 50) / 100
-  const saturation = safe(a.saturation, -50, 50) / 100
+  const saturation = a.develop?.fullSaturation ? 0 : safe(a.saturation, -50, 50) / 100
   const vibrance = safe(a.vibrance, -50, 50) / 100
   if (!ev && !temperature && !tint && !saturation && !vibrance &&
     !safe(a.contrast, -50, 50) && !safe(a.highlights, -100, 100) &&
@@ -100,13 +103,13 @@ export function applyPhotographicTone(data: Uint8ClampedArray, a: PhotoAdjustmen
 }
 
 /** Edge-aware denoising with stronger chroma cleanup, retaining fine luminance detail. */
-export function reducePhotographicNoise(data: Uint8ClampedArray, width: number, height: number, amount: number): void {
+export function reducePhotographicNoise(data: Uint8ClampedArray, width: number, height: number, amount: number, detail?:number, contrast?:number): void {
   const strength = safe(amount, 0, 100) / 100
   if (!strength || width < 3 || height < 3) return
   const src = new Uint8ClampedArray(data)
   const stride = width * 4
   const offsets = [-stride - 4, -stride, -stride + 4, -4, 4, stride - 4, stride, stride + 4]
-  const threshold = 10 + 20 * strength
+  const threshold = (10 + 20 * strength)*(detail===undefined?1:1.35-detail*.007)
 
   for (let row = 1; row < height - 1; row++) {
     for (let col = 1; col < width - 1; col++) {
@@ -126,7 +129,7 @@ export function reducePhotographicNoise(data: Uint8ClampedArray, width: number, 
         sumB += (src[j + 2] - y) * w
         weight += w
       }
-      const y = center + (sumY / weight - center) * strength * 0.55
+      const y = center + (sumY / weight - center) * strength * 0.55*(contrast===undefined?1:1-contrast*.006)
       const dr = src[i] - center + (sumR / weight - (src[i] - center)) * strength * 0.8
       const db = src[i + 2] - center + (sumB / weight - (src[i + 2] - center)) * strength * 0.8
       const dg = -(0.2126 * dr + 0.0722 * db) / 0.7152
@@ -170,9 +173,25 @@ export function sharpenPhotographicDetail(data: Uint8ClampedArray, width: number
   }
 }
 
-export function processPhotographicPixels(data: Uint8ClampedArray, width: number, height: number, a: PhotoAdjustments): void {
-  applyPhotographicTone(data, a)
-  applyAdvancedColor(data, a.advancedColor)
-  reducePhotographicNoise(data, width, height, a.noise_reduction)
-  sharpenPhotographicDetail(data, width, height, a.sharpness)
+export function processPhotographicPixels(data: Uint8ClampedArray, width: number, height: number, a: PhotoAdjustments, space:MaskSpace={width,height}): void {
+  const d=parseDevelop(a.develop)
+  // The same procedure is shared by live preview and full-size export.
+  // Clean chromatic noise before hue mixing and monochrome conversion.
+  applyColorNoise(data,width,height,d)
+  applyDevelopCalibration(data,d)
+  applyPhotographicTone(data,{...a,develop:d})
+  applyDevelopTone(data,d)
+  applyAdvancedColor(data, a.advancedColor,d)
+  applyDevelopSaturation(data,d,a.saturation)
+  reducePhotographicNoise(data,width,height,a.noise_reduction,d.luminanceDetail,d.luminanceContrast)
+  applyLocalPresence(data,width,height,d.texture??0,2,'texture')
+  applyLocalPresence(data,width,height,d.clarity??0,6,'clarity')
+  if(d.sharpenRadius!==undefined||d.sharpenDetail!==undefined||d.sharpenMasking!==undefined){
+    applyLocalPresence(data,width,height,a.sharpness,(d.sharpenRadius??1),'sharp',d.sharpenMasking??0,d.sharpenDetail??25)
+  }else sharpenPhotographicDetail(data,width,height,a.sharpness)
+  applyDevelopFinish(data,width,height,d,space)
+  // Keep grayscale byte-exact even when spatial filters round near half-integers.
+  if(d.monochrome||(d.fullSaturation&&a.saturation<=-50))for(let i=0;i<data.length;i+=4){
+    if(data[i+3]){const y=Math.round(luma(data[i],data[i+1],data[i+2]));data[i]=data[i+1]=data[i+2]=y}
+  }
 }

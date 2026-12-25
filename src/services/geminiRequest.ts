@@ -1,3 +1,5 @@
+import {mergeDevelop} from './developEffects.ts'
+import {CURVE_CHANNELS} from '../../shared/advancedColor.js'
 import type { AIAnalysisResult, PhotoAdjustments } from '../types/photo.ts'
 import { hasAdvancedPatch, mergeAdvancedPatch } from '../../shared/advancedColor.js'
 import { validateAIAnalysis } from './imageAnalysisService.ts'
@@ -72,7 +74,11 @@ export async function requestGeminiAnalysis(
       for (const key of editKeys) if (Number.isFinite(edits[key])) {
         revised[key] = edits[key] === currentAdjustments[key] ? currentAdjustments[key] : validated.recommended_edit[key]
       }
-      if(hasAdvancedPatch(edits.advancedColor))revised.advancedColor=mergeAdvancedPatch(currentAdjustments.advancedColor,edits.advancedColor)
+      if(hasAdvancedPatch(edits.advancedColor)){
+        revised.advancedColor=mergeAdvancedPatch(currentAdjustments.advancedColor,edits.advancedColor)
+        const changed=CURVE_CHANNELS.filter(k=>Array.isArray(edits.advancedColor?.curves?.[k])&&edits.advancedColor.curves[k].length===5&&edits.advancedColor.curves[k].every(Number.isFinite))
+        if(changed.length){const d=mergeDevelop(revised.develop,{},changed);if(d)revised.develop=d;else delete revised.develop}
+      }
       validated.recommended_edit = revised
     }
     return validated

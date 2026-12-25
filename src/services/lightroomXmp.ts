@@ -1,3 +1,4 @@
+import { DEVELOP_BOUNDS,normalizePointCurve,parseDevelop,samplePointCurve,type CurvePoint,type DevelopEffects,type DevelopKey } from './developEffects.ts'
 import JSZip from 'jszip'
 import { safeFilenamePart } from './exportIntegrity.ts'
 import type { CurveChannel, HslBand, GradeZone } from '../types/photo.ts'
@@ -38,6 +39,23 @@ const basicTags:readonly {tag:string;key:PresetGlobalKey;scale:number;min:number
   {tag:'Sharpness',key:'sharpness',scale:2/3,min:0,max:150},
   {tag:'LuminanceSmoothing',key:'noise_reduction',scale:1,min:0,max:100},
 ]
+// Additional develop controls use native Adobe ranges; their rendering is an independent approximation.
+const developTags:Record<DevelopKey,string>={
+  texture:'Texture',clarity:'Clarity2012',dehaze:'Dehaze',
+  vignette:'VignetteAmount',vignetteMidpoint:'VignetteMidpoint',postVignette:'PostCropVignetteAmount',postMidpoint:'PostCropVignetteMidpoint',postFeather:'PostCropVignetteFeather',
+  grain:'GrainAmount',grainSize:'GrainSize',grainRoughness:'GrainFrequency',
+  redHue:'RedHue',redSat:'RedSaturation',greenHue:'GreenHue',greenSat:'GreenSaturation',blueHue:'BlueHue',blueSat:'BlueSaturation',shadowTint:'ShadowTint',
+  parametricShadows:'ParametricShadows',parametricDarks:'ParametricDarks',parametricLights:'ParametricLights',parametricHighlights:'ParametricHighlights',
+  shadowSplit:'ParametricShadowSplit',midtoneSplit:'ParametricMidtoneSplit',highlightSplit:'ParametricHighlightSplit',
+  gradeBalance:'SplitToningBalance',gradeBlending:'ColorGradeBlending',globalHue:'ColorGradeGlobalHue',globalSat:'ColorGradeGlobalSat',globalLum:'ColorGradeGlobalLum',
+  sharpenRadius:'SharpenRadius',sharpenDetail:'SharpenDetail',sharpenMasking:'SharpenEdgeMasking',
+  luminanceDetail:'LuminanceNoiseReductionDetail',luminanceContrast:'LuminanceNoiseReductionContrast',colorNoise:'ColorNoiseReduction',colorNoiseDetail:'ColorNoiseReductionDetail',colorNoiseSmoothness:'ColorNoiseReductionSmoothness'
+}
+function rawXmpCurve(raw:unknown):CurvePoint[]|undefined{
+  if(!Array.isArray(raw)||raw.length<2||raw.length>128)return
+  const pairs=raw.map(v=>typeof v==='string'?v.split(',').map(numeric):undefined)
+  return normalizePointCurve(pairs)
+}
 const metadata=new Set(['Name','ShortName','SortName','Group','Description','PresetType','Cluster','UUID','Version','ProcessVersion','HasSettings','HasCrop','AlreadyApplied','Copyright','ContactInfo','CameraModelRestriction','RequiresRenditionBehavior','Digest','PresetDigest','RawFileName','HasMasking','Treatment'])
 const advancedFields=['hue','saturation','luminance'] as const
 
@@ -107,9 +125,12 @@ export function resampleXmpCurve(raw:unknown):{points:number[];approximate:boole
 export function importXmpFields(fields:XmpFields,id:string,fallbackName:string):LightroomColorPreset{
   const type=scalar(fields,'PresetType')
   if(type&&type.toLowerCase()!=='normal')throw Error('Este XMP é um perfil ou outro tipo de preset, não um preset de revelação normal.')
-  if(/^(true|1)$/i.test(scalar(fields,'ConvertToGrayscale')??'')||/black|mono|grayscale|preto/i.test(scalar(fields,'Treatment')??''))throw Error('Preset preto e branco não compatível com o motor atual.')
+  const monochromeTag=scalar(fields,'ConvertToGrayscale')
+  const treatment=scalar(fields,'Treatment')
+  const isMono=/^(true|1)$/i.test(monochromeTag??'')||/black|mono|grayscale|preto/i.test(treatment??'')
   const name=scalar(fields,'Name')||fallbackName.replace(/\.xmp$/i,'')||'Preset Lightroom'
   const basic:PresetGlobal={},advanced:Required<Pick<AdvancedPresetPatch,'curves'|'hsl'|'grading'>>={curves:{},hsl:{},grading:{}},notes:string[]=[]
+  const develop:DevelopEffects={}
   const handled=new Set<string>(),clipped:string[]=[],invalid:string[]=[],approximated:string[]=[]
   const read=(tag:string,min:number,max:number,scale=1)=>{
     if(!fields.has(tag))return undefined
@@ -125,15 +146,35 @@ export function importXmpFields(fields:XmpFields,id:string,fallbackName:string):
     const b=SAFE_BOUNDS[entry.key]
     if(v<b.min||v>b.max)clipped.push(entry.tag)
     basic[entry.key]=cap(v,b.min,b.max)
+    if(entry.key==='saturation')develop.fullSaturation=true
+  }
+  for(const [key,tag] of Object.entries(developTags) as [DevelopKey,string][]){
+    const [min,max]=DEVELOP_BOUNDS[key]
+    const v=read(tag,min,key==='globalHue'?360:max)
+    if(v!==undefined)develop[key]=key==='globalHue'&&v===360?0:v
+  }
+  if(monochromeTag!==undefined){
+    handled.add('ConvertToGrayscale')
+    if(!/^(true|false|0|1)$/i.test(monochromeTag))invalid.push('ConvertToGrayscale')
+    else develop.monochrome=isMono
+  }else if(isMono||/^(color|colour)$/i.test(treatment??''))develop.monochrome=isMono
+  for(const band of HSL_BANDS){
+    const v=read('GrayMixer'+bandSuffix[band],-100,100)
+    if(v!==undefined)(develop.bwMix??={})[band]=v
   }
   for(const channel of CURVE_CHANNELS){
     const tag=curveTags[channel]
     if(!fields.has(tag))continue
     handled.add(tag)
-    const curve=resampleXmpCurve(fields.get(tag))
-    if(!curve){invalid.push(tag);continue}
-    if(curve.approximate)approximated.push(curveTags[channel])
-    advanced.curves[channel]=curve.points
+    const raw=rawXmpCurve(fields.get(tag))
+    if(!raw){invalid.push(tag);continue}
+    ;(develop.pointCurves??={})[channel]=raw
+    const legacy=resampleXmpCurve(fields.get(tag))
+    const preview=legacy?.points??CURVE_INPUTS.map(x=>Math.round(samplePointCurve(raw,x/100)*100))
+    // Five editable anchors are only a preview; render and XMP export preserve all source points.
+    for(let i=1;i<preview.length;i++)preview[i]=Math.max(preview[i-1],preview[i])
+    advanced.curves[channel]=preview
+    if(!legacy||legacy.approximate)approximated.push(tag)
   }
   if(Object.keys(advanced.curves).length)handled.add('ToneCurveName2012')
   for(const band of HSL_BANDS)for(const field of advancedFields){
@@ -153,18 +194,22 @@ export function importXmpFields(fields:XmpFields,id:string,fallbackName:string):
     if(value!==undefined)(advanced.grading[zone]??={})[field]=value
   }
   const unknown=[...fields.keys()].filter(k=>!handled.has(k)&&!metadata.has(k)&&!k.startsWith('Supports'))
-  if(approximated.length)notes.push('Curvas reamostradas para cinco pontos: '+approximated.join(', ')+'.')
+  if(approximated.length)notes.push('Curvas originais preservadas; apenas os 5 controles manuais são aproximados: '+approximated.join(', ')+'.')
   if(clipped.length)notes.push('Valores limitados à faixa do Alatus: '+[...new Set(clipped)].join(', ')+'.')
-  if(invalid.length)notes.push('Ajustes inválidos ou curvas não monotônicas ignorados: '+invalid.join(', ')+'.')
+  if(invalid.length)notes.push('Ajustes inválidos ou curvas malformadas ignorados: '+invalid.join(', ')+'.')
   if(unknown.length){
-    const list=unknown.slice(0,12).join(', ')
-    notes.push('Sem equivalente (ignorados): '+list+(unknown.length>12?' e mais '+(unknown.length-12):'')+'.')
-  }
+    // Report every unsupported field in bounded, readable groups. Do not hide active fields behind neutral defaults.
+    const active=unknown.filter(k=>{const v=scalar(fields,k);return v===undefined||!['','0','0.0','0.00','false'].includes(v.toLowerCase())})
+    notes.push(handled.size+' campos reconhecidos; '+unknown.length+' sem equivalente ('+active.length+' não nulos).')
+    const order=[...active,...unknown.filter(k=>!active.includes(k))]
+    for(let i=0;i<Math.min(order.length,60);i+=8)notes.push('Sem equivalente (ignorados): '+order.slice(i,i+8).join(', ')+'.')
+  }else notes.push(handled.size+' campos reconhecidos.')
+
   if(fields.has('WhiteBalance')||fields.has('Temperature')||fields.has('Tint')||fields.has('IncrementalTemperature')||fields.has('IncrementalTint'))notes.push('Balanço de branco do Lightroom não é equivalente ao ajuste relativo do Alatus; preservado na foto.')
   if(fields.has('Look')||fields.has('CameraProfile'))notes.push('Perfil Adobe/Look não transferido; o resultado pode diferir do Lightroom.')
-  if(Object.keys(advanced.hsl).length||Object.keys(advanced.grading).length||Object.keys(advanced.curves).length)notes.push('A proteção cromática de pele existente no Alatus é preservada. Ajuste-a manualmente se desejar.')
-  const preset=createLightroomPreset(id,name,basic,advanced,notes)
-  if(!Object.keys(preset.basic).length&&!Object.keys(preset.advanced).length)throw Error('Nenhum ajuste de revelação compatível encontrado neste XMP.')
+  if(Object.keys(advanced.hsl).length||Object.keys(advanced.grading).length||Object.keys(advanced.curves).length)notes.push('Use o modo Fiel para não atenuar os ajustes de cor; o modo Proteção de pele preserva a proteção da foto.')
+  const preset=createLightroomPreset(id,name,basic,advanced,notes,develop)
+  if(!Object.keys(preset.basic).length&&!Object.keys(preset.advanced).length&&!Object.keys(preset.develop??{}).length)throw Error('Nenhum ajuste de revelação compatível encontrado neste XMP.')
   return preset
 }
 
@@ -183,11 +228,15 @@ export function exportLightroomXmp(preset:ColorPreset):string{
   const partial=isLightroomPreset(preset)
   const basic=partial?normalizePresetGlobal(preset.basic):normalizePresetGlobal(preset.color)
   const advanced:AdvancedPresetPatch=partial?parseAdvancedPatch(preset.advanced) as AdvancedPresetPatch:normalizeAdvancedColor(preset.color.advancedColor)
+  const develop=parseDevelop(partial?preset.develop:preset.color.develop)
   const uuid=/^[0-9a-f]{32}$/i.test(preset.id.replace(/-/g,''))?preset.id.replace(/-/g,'').toUpperCase():crypto.randomUUID().replace(/-/g,'').toUpperCase()
   const attrs:Record<string,string>={PresetType:'Normal',Cluster:'',UUID:uuid,SupportsAmount:'False',SupportsColor:'True',SupportsMonochrome:'True',SupportsHighDynamicRange:'False',SupportsNormalDynamicRange:'True',SupportsSceneReferred:'True',SupportsOutputReferred:'True',Version:'13.0',ProcessVersion:'11.0',HasSettings:'True'}
   for(const e of basicTags){
     if(basic[e.key]!==undefined){const value=cap(basic[e.key]!/e.scale,e.min,e.max);attrs[e.tag]=e.key==='exposure'?numberText(value):String(Math.round(value))}
   }
+  for(const [key,tag] of Object.entries(developTags) as [DevelopKey,string][])if(develop[key]!==undefined)attrs[tag]=numberText(develop[key]!)
+  if(develop.monochrome!==undefined)attrs.ConvertToGrayscale=develop.monochrome?'True':'False'
+  for(const band of HSL_BANDS)if(develop.bwMix?.[band]!==undefined)attrs['GrayMixer'+bandSuffix[band]]=numberText(develop.bwMix[band]!)
   for(const band of HSL_BANDS)for(const field of advancedFields){
     const v=advanced.hsl?.[band]?.[field]
     if(typeof v==='number')attrs[hslPrefix[field]+bandSuffix[band]]=numberText(field==='hue'?Math.round(v/.6):v)
@@ -196,9 +245,12 @@ export function exportLightroomXmp(preset:ColorPreset):string{
     const v=advanced.grading?.[zone]?.[field]
     if(typeof v==='number')attrs[gradeTags[zone][field][0]]=numberText(v)
   }
-  const curves=CURVE_CHANNELS.filter(k=>advanced.curves?.[k])
+  const curves=CURVE_CHANNELS.filter(k=>develop.pointCurves?.[k]||advanced.curves?.[k])
   if(curves.length)attrs.ToneCurveName2012='Custom'
-  const curveXml=curves.map(k=>'    <crs:'+curveTags[k]+'><rdf:Seq>\n'+advanced.curves![k]!.map((v:number,i:number)=>'      <rdf:li>'+Math.round(CURVE_INPUTS[i]*255/100)+', '+Math.round(v*255/100)+'</rdf:li>').join('\n')+'\n    </rdf:Seq></crs:'+curveTags[k]+'>').join('\n')
+  const curveXml=curves.map(k=>{
+    const points=develop.pointCurves?.[k]??advanced.curves![k]!.map((v:number,i:number)=>[Math.round(CURVE_INPUTS[i]*255/100),Math.round(v*255/100)])
+    return '    <crs:'+curveTags[k]+'><rdf:Seq>\n'+points.map(([x,y])=>'      <rdf:li>'+numberText(x)+', '+numberText(y)+'</rdf:li>').join('\n')+'\n    </rdf:Seq></crs:'+curveTags[k]+'>'
+  }).join('\n')
   return '<?xml version="1.0" encoding="UTF-8"?>\n<x:xmpmeta xmlns:x="'+XMP_NS+'">\n  <rdf:RDF xmlns:rdf="'+RDF_NS+'">\n  <rdf:Description rdf:about="" xmlns:crs="'+CRS_NS+'"\n    '+Object.entries(attrs).map(([k,v])=>'crs:'+k+'="'+escapeXml(v)+'"').join('\n    ')+'>\n    <crs:Name><rdf:Alt><rdf:li xml:lang="x-default">'+escapeXml(preset.name)+'</rdf:li></rdf:Alt></crs:Name>\n    <crs:Group><rdf:Alt><rdf:li xml:lang="x-default">Alatus Photo</rdf:li></rdf:Alt></crs:Group>\n    <crs:Description><rdf:Alt><rdf:li xml:lang="x-default">Preset Alatus Photo - conversão aproximada</rdf:li></rdf:Alt></crs:Description>\n'+curveXml+'\n  </rdf:Description>\n  </rdf:RDF>\n</x:xmpmeta>\n'
 }
 export function decodePresetBytes(bytes:ArrayBuffer){

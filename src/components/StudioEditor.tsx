@@ -1,3 +1,5 @@
+import {parseDevelop,mergeDevelop,hasDevelopPixels,type DevelopEffects} from '../services/developEffects'
+import { CURVE_CHANNELS } from '../../shared/advancedColor.js'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut, RotateCcw, RotateCw, Undo2, Redo2, Download, Copy, Check, Flag, X, Sparkles, Loader2, Keyboard, Trash2, Sun, Palette, Aperture, CircleDashed, ChevronDown, ChevronUp, PanelRightClose, PanelRightOpen, Maximize2, Columns2 } from 'lucide-react'
 import type { AIAnalysisResult, PhotoAdjustments, PhotoItem, AdvancedColor } from '../types/photo'
@@ -160,7 +162,7 @@ export function StudioEditor(props:StudioEditorProps) {
   },[photo.id,photo.originalUrl])
   useEffect(()=>{
     if(source?.id!==photo.id||!canvasRef.current)return
-    const heavy=hasAdvancedColor(adjustments.advancedColor)||masks.some(m=>m.enabled&&m.opacity>0&&Object.values(m.edits).some(v=>v!==0))
+    const heavy=hasAdvancedColor(adjustments.advancedColor)||hasDevelopPixels(adjustments.develop)||masks.some(m=>m.enabled&&m.opacity>0&&Object.values(m.edits).some(v=>v!==0))
     const interactive=heavy&&lastPreviewSource.current===source.img
     let refine:ReturnType<typeof setTimeout>|undefined
     const render=(maxDimension:number)=>{
@@ -215,7 +217,19 @@ export function StudioEditor(props:StudioEditorProps) {
     return()=>{window.removeEventListener('keydown',down);window.removeEventListener('keyup',up);window.removeEventListener('blur',blur)}
   },[props.keyboardEnabled,showSync,shortcuts,photo,index,photos,busy,props.onUndo,props.onRedo,props.onReview])
   const showEdited=()=>{setMode(v=>v==='original'?'edited':v);setHold(false)}
-  const updateAdvanced=(value:AdvancedColor,key?:string)=>{showEdited();props.onUpdatePhotoAdjustments(photo.id,{...adjustments,advancedColor:value},undefined,key?'advanced-'+key:undefined)}
+  const updateAdvanced=(value:AdvancedColor,key?:string)=>{
+    showEdited()
+    const channels=CURVE_CHANNELS.filter(k=>key==='advanced-reset'||key?.startsWith('curve-'+k+'-'))
+    const next={...adjustments,advancedColor:value}
+    if(channels.length){const d=mergeDevelop(adjustments.develop,{},channels);if(d)next.develop=d;else delete next.develop}
+    props.onUpdatePhotoAdjustments(photo.id,next,undefined,key?'advanced-'+key:undefined)
+  }
+  const updateDevelop=(v:DevelopEffects,key?:string)=>{
+    showEdited()
+    const next={...adjustments},d=parseDevelop(v)
+    if(Object.keys(d).length)next.develop=d;else delete next.develop
+    props.onUpdatePhotoAdjustments(photo.id,next,undefined,key?'develop-'+key:undefined)
+  }
   const update=(key:NumericKey,value:number)=>{setMode(v=>v==='original'?'edited':v);setHold(false);props.onUpdatePhotoAdjustments(photo.id,{...adjustments,[key]:value},undefined,key)}
   const reanalyze=async()=>{
     if(!prompt.trim()||busy||reanalyzing)return
@@ -297,7 +311,7 @@ export function StudioEditor(props:StudioEditorProps) {
         {layout.histogramOpen&&<div className="shrink-0 max-h-[28%] overflow-auto"><Histogram data={activePreview?rendered.histogram:null} original={canSplit?originalHistogram:null}/></div>}
         <div role="tablist" aria-label="Grupos de edição" className="flex border-b border-[var(--border-color)] shrink-0 overflow-x-auto">{tabs.map(([key,label,Icon])=><button key={key} role="tab" aria-selected={tab===key} onClick={()=>{setTab(key);setPositioning(false);if(key==='masks')setMode(canSplit?'edited':'original')}} className={'flex-1 min-w-[52px] flex flex-col items-center gap-1 py-2.5 text-xs font-medium border-b-2 '+(tab===key?'text-[var(--text-primary)] border-[#FFC72C]':'text-[var(--text-secondary)] border-transparent hover:bg-[var(--bg-elevated)]')}><Icon className="w-4.5 h-4.5"/>{label}</button>)}</div>
         <div role="tabpanel" className="studio-control-scroll flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-4">
-          {tab==='color'&&<AdvancedColorPanel adjustments={adjustments} disabled={busy} onChange={updateAdvanced} photoId={photo.id} photoIds={photos.map(p=>p.id)} selection={props.selection} onApplyPreset={(preset,ids)=>{showEdited();props.onApplyColorPreset(preset,ids)}}>
+          {tab==='color'&&<AdvancedColorPanel adjustments={adjustments} disabled={busy} onChange={updateAdvanced} onDevelopChange={updateDevelop} photoId={photo.id} photoIds={photos.map(p=>p.id)} selection={props.selection} onApplyPreset={(preset,ids)=>{showEdited();props.onApplyColorPreset(preset,ids)}}>
             <h3 className="text-sm font-semibold text-[var(--text-secondary)]">{ADJUSTMENT_GROUPS.color.label}</h3>
             <div className="studio-control-grid">{tabKeys.color.map(key=><AdjustmentControl key={photo.id+key} name={key} value={adjustments[key]??0} disabled={busy} onChange={n=>update(key,n)}/>)}</div>
           </AdvancedColorPanel>}

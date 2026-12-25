@@ -1,3 +1,4 @@
+import { pointCurveIdentity,samplePointCurve,type CurvePoint,type DevelopEffects } from './developEffects.ts'
 import type { AdvancedColor } from '../types/photo.ts'
 import { CURVE_INPUTS, HSL_BANDS, GRADE_ZONES, hasAdvancedColor, normalizeAdvancedColor } from '../../shared/advancedColor.js'
 
@@ -26,6 +27,9 @@ const curveTable=(points:number[])=>{
   if(points.every((v,i)=>v===CURVE_INPUTS[i]))return undefined
   return Float64Array.from({length:TABLE_SIZE+1},(_,i)=>sampleToneCurve(points,i/TABLE_SIZE))
 }
+const importedCurveTable=(points:CurvePoint[]|undefined,fallback:number[])=>points
+  ?pointCurveIdentity(points)?undefined:Float64Array.from({length:TABLE_SIZE+1},(_,i)=>samplePointCurve(points,i/TABLE_SIZE))
+  :curveTable(fallback)
 function lookup(table:Float64Array|undefined,v:number){
   if(!table)return v
   const x=clamp(v)*TABLE_SIZE,i=Math.min(TABLE_SIZE-1,Math.floor(x))
@@ -64,17 +68,18 @@ export function warmProtectionWeight(h:number,s:number){
   return smooth(1-distance/34)*smooth(s/.16)*smooth((.96-s)/.36)
 }
 
-export function applyAdvancedColor(data:Uint8ClampedArray,raw:unknown):void{
-  if(!hasAdvancedColor(raw))return
+export function applyAdvancedColor(data:Uint8ClampedArray,raw:unknown,d:DevelopEffects={}):void{
+  if(!hasAdvancedColor(raw)&&!Object.values(d.pointCurves??{}).some(p=>!pointCurveIdentity(p))&&!d.globalSat&&!d.globalLum)return
   const a=normalizeAdvancedColor(raw)
-  const master=curveTable(a.curves.rgb),rt=curveTable(a.curves.red),gt=curveTable(a.curves.green),bt=curveTable(a.curves.blue)
+  const master=importedCurveTable(d.pointCurves?.rgb,a.curves.rgb),rt=importedCurveTable(d.pointCurves?.red,a.curves.red),gt=importedCurveTable(d.pointCurves?.green,a.curves.green),bt=importedCurveTable(d.pointCurves?.blue,a.curves.blue)
   const hslActive=HSL_BANDS.some(k=>Object.values(a.hsl[k]).some(v=>v!==0))
-  const gradeActive=GRADE_ZONES.some(k=>a.grading[k].saturation||a.grading[k].luminance)
+  const gradeActive=GRADE_ZONES.some(k=>a.grading[k].saturation||a.grading[k].luminance)||Boolean(d.globalSat||d.globalLum)
   const protection=a.skinProtection/100
   const grade=GRADE_ZONES.map(k=>{
     const v=a.grading[k],rgb=hslToRgb(v.hue,1,.5),y=luminance(...rgb)
     return {r:(rgb[0]-y)*v.saturation/100*.24,g:(rgb[1]-y)*v.saturation/100*.24,b:(rgb[2]-y)*v.saturation/100*.24,l:v.luminance/100*.16}
   })
+  const global=hslToRgb(d.globalHue??0,1,.5),globalY=luminance(...global),globalS=(d.globalSat??0)/100*.24,globalL=(d.globalLum??0)/100*.16
   // Precompute HSL blending once per band, interpolate lookup in hot loop.
   const hueTable=hslActive?Array.from({length:361},(_,h)=>hslAt(a,h)):null
   for(let i=0;i<data.length;i+=4){
@@ -96,7 +101,10 @@ export function applyAdvancedColor(data:Uint8ClampedArray,raw:unknown):void{
         const sat=mix(left.saturation,right.saturation,t)/100
         const light=mix(left.luminance,right.luminance,t)/100
         // Hue and luminance effects fade near neutral; no tint on gray backgrounds.
-        const chroma=smooth(s/.16)
+        // HSL saturation alone is unstable for almost-black pixels: very
+        // small RGB differences can report high relative saturation. Fade
+        // by absolute RGB chroma too, avoiding mottled neutral shadows.
+        const chroma=smooth(s/.16)*smooth((Math.max(r,g,b)-Math.min(r,g,b))/.12)
         const nextS=clamp(s+(sat<0?s:Math.min(s,1-s))*sat)
         // A hue/saturation change must not accidentally change perceived
         // luminance (e.g. orange to yellow/green). Only the luminance slider does.
@@ -107,12 +115,17 @@ export function applyAdvancedColor(data:Uint8ClampedArray,raw:unknown):void{
       }
     }
     if(gradeActive){
-      const y=luminance(r,g,b),shadow=1-smooth(y/.5),highlight=smooth((y-.5)/.5),mid=1-shadow-highlight,fade=4*y*(1-y)
+      const y=luminance(r,g,b),balance=(d.gradeBalance??0)/100,split=clamp(.5-balance*.25,.2,.8),blend=(d.gradeBlending??50)/100
+      let shadow=1-smooth(y/split),highlight=smooth((y-split)/(1-split))
+      // With neutral 50 blending, match the legacy render. Higher blending extends each zone.
+      if(blend>.5){const strength=(blend-.5)*.7;shadow+=strength*(1-shadow)*(1-y);highlight+=strength*(1-highlight)*y}
+      if(blend<.5){const strength=(.5-blend)*.7;shadow*=1-strength*(1-shadow);highlight*=1-strength*(1-highlight)}
+      const mid=Math.max(0,1-shadow-highlight),fade=4*y*(1-y)
       const [s,m,h]=grade
-      const dR=(s.r*shadow+m.r*mid+h.r*highlight)*fade
-      const dG=(s.g*shadow+m.g*mid+h.g*highlight)*fade
-      const dB=(s.b*shadow+m.b*mid+h.b*highlight)*fade
-      const target=clamp(y+(s.l*shadow+m.l*mid+h.l*highlight)*fade)
+      const dR=(s.r*shadow+m.r*mid+h.r*highlight+(global[0]-globalY)*globalS)*fade
+      const dG=(s.g*shadow+m.g*mid+h.g*highlight+(global[1]-globalY)*globalS)*fade
+      const dB=(s.b*shadow+m.b*mid+h.b*highlight+(global[2]-globalY)*globalS)*fade
+      const target=clamp(y+(s.l*shadow+m.l*mid+h.l*highlight+globalL)*fade)
       ;[r,g,b]=chromaAt(r+dR,g+dG,b+dB,target)
     }
     if(keep>0){

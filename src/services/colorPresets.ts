@@ -1,3 +1,4 @@
+import { parseDevelop,mergeDevelop,type DevelopEffects } from './developEffects.ts'
 import type { AdvancedColor, CurveChannel, HslBand, GradeZone, ColorTriplet, PhotoAdjustments } from '../types/photo.ts'
 import { SAFE_BOUNDS } from '../types/photo.ts'
 import { hasAdvancedPatch,mergeAdvancedPatch,normalizeAdvancedColor,parseAdvancedPatch } from '../../shared/advancedColor.js'
@@ -11,7 +12,7 @@ export interface AdvancedPresetPatch{curves?:Partial<Record<CurveChannel,number[
 export interface NativeColorPreset{
   id:string
   name:string
-  color:{contrast:number;saturation:number;vibrance:number;advancedColor:AdvancedColor}
+  color:{contrast:number;saturation:number;vibrance:number;advancedColor:AdvancedColor;develop?:DevelopEffects}
 }
 export interface LightroomColorPreset{
   id:string
@@ -20,13 +21,15 @@ export interface LightroomColorPreset{
   basic:PresetGlobal
   advanced:AdvancedPresetPatch
   notes:string[]
+  develop?:DevelopEffects
 }
 export type ColorPreset=NativeColorPreset|LightroomColorPreset
 export const isLightroomPreset=(preset:ColorPreset):preset is LightroomColorPreset=>'source' in preset&&preset.source==='lightroom'
 const bound=(v:unknown)=>typeof v==='number'&&Number.isFinite(v)?Math.round(Math.max(-50,Math.min(50,v))):0
 const record=(v:unknown):v is Record<string,unknown>=>v!==null&&typeof v==='object'&&!Array.isArray(v)
 export function createColorPreset(id:string,name:string,adjustments:PhotoAdjustments):NativeColorPreset{
-  return {id,name:name.trim().slice(0,60),color:{contrast:bound(adjustments.contrast),saturation:bound(adjustments.saturation),vibrance:bound(adjustments.vibrance),advancedColor:normalizeAdvancedColor(adjustments.advancedColor)}}
+  const develop=parseDevelop(adjustments.develop)
+  return {id,name:name.trim().slice(0,60),color:{...(Object.keys(develop).length?{develop}:{}),contrast:bound(adjustments.contrast),saturation:bound(adjustments.saturation),vibrance:bound(adjustments.vibrance),advancedColor:normalizeAdvancedColor(adjustments.advancedColor)}}
 }
 /** Partial imports never default missing fields to zero. */
 export function normalizePresetGlobal(raw:unknown):PresetGlobal{
@@ -39,8 +42,9 @@ export function normalizePresetGlobal(raw:unknown):PresetGlobal{
   }
   return safe
 }
-export function createLightroomPreset(id:string,name:string,basic:unknown,advanced:unknown,notes:unknown=[]):LightroomColorPreset{
-  return {id,name:name.trim().slice(0,60),source:'lightroom',basic:normalizePresetGlobal(basic),advanced:parseAdvancedPatch(advanced) as AdvancedPresetPatch,
+export function createLightroomPreset(id:string,name:string,basic:unknown,advanced:unknown,notes:unknown=[],rawDevelop?:unknown):LightroomColorPreset{
+  const develop=parseDevelop(rawDevelop)
+  return {id,name:name.trim().slice(0,60),source:'lightroom',...(Object.keys(develop).length?{develop}:{}),basic:normalizePresetGlobal(basic),advanced:parseAdvancedPatch(advanced) as AdvancedPresetPatch,
     notes: Array.isArray(notes)?notes.filter((v):v is string=>typeof v==='string'&&Boolean(v.trim())).slice(0,20).map(v=>v.slice(0,420)):[]}
 }
 export function normalizeColorPresets(raw:unknown):ColorPreset[]{
@@ -49,8 +53,8 @@ export function normalizeColorPresets(raw:unknown):ColorPreset[]{
   for(const item of raw.slice(0,MAX_COLOR_PRESETS)){
     if(!record(item)||typeof item.id!=='string'||!item.id.trim()||item.id.length>80||seen.has(item.id)||typeof item.name!=='string'||!item.name.trim())continue
     if(item.source==='lightroom'){
-      const p=createLightroomPreset(item.id,item.name,item.basic,item.advanced,item.notes)
-      if(!Object.keys(p.basic).length&&!hasAdvancedPatch(p.advanced))continue
+      const p=createLightroomPreset(item.id,item.name,item.basic,item.advanced,item.notes,item.develop)
+      if(!Object.keys(p.basic).length&&!hasAdvancedPatch(p.advanced)&&!Object.keys(p.develop??{}).length)continue
       result.push(p)
     }else if(item.source===undefined&&record(item.color)){
       result.push(createColorPreset(item.id,item.name,item.color as unknown as PhotoAdjustments))
@@ -70,9 +74,15 @@ export function applyColorPreset(preset:ColorPreset,target:PhotoAdjustments):Pho
   if(isLightroomPreset(preset)){
     const next={...target,...normalizePresetGlobal(preset.basic)}
     if(hasAdvancedPatch(preset.advanced))next.advancedColor=mergeAdvancedPatch(target.advancedColor,preset.advanced)
+    const changedCurves=Object.keys(preset.advanced.curves??{}) as CurveChannel[]
+    const develop=mergeDevelop(target.develop,preset.develop,changedCurves)
+    if(develop)next.develop=develop;else if(next.develop)delete next.develop
     return next
   }
-  return {...target,contrast:preset.color.contrast,saturation:preset.color.saturation,vibrance:preset.color.vibrance,advancedColor:normalizeAdvancedColor(preset.color.advancedColor)}
+  const next={...target,contrast:preset.color.contrast,saturation:preset.color.saturation,vibrance:preset.color.vibrance,advancedColor:normalizeAdvancedColor(preset.color.advancedColor)}
+  if(preset.color.develop)next.develop=parseDevelop(preset.color.develop)
+  else if(next.develop)delete next.develop
+  return next
 }
 export function uniquePresetName(name:string,presets:readonly ColorPreset[]){
   const base=name.trim().slice(0,60)||'Preset importado'
