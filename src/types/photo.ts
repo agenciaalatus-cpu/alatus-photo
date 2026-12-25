@@ -2,6 +2,9 @@ export type ImageType = 'portrait' | 'landscape' | 'indoor' | 'street' | 'event'
 
 export type EnvironmentType = 'indoor' | 'outdoor_sunny' | 'outdoor_cloudy' | 'night' | 'golden_hour' | 'studio' | 'mixed'
 
+import type { AdvancedColor } from '../../shared/advancedColor.js'
+export type { AdvancedColor, CurveChannel, HslBand, GradeZone, ColorTriplet } from '../../shared/advancedColor.js'
+
 import type { PHOTO_PROFILES } from '../../shared/photoProfiles.js'
 
 export type StyleProfile = keyof typeof PHOTO_PROFILES
@@ -69,6 +72,9 @@ export interface PhotoAdjustments {
   tint: number           // -50 to +50
   saturation: number     // -50 to +50
   vibrance: number       // -50 to +50
+
+  // Advanced color, optional for backwards compatibility with saved sessions.
+  advancedColor?: AdvancedColor
 
   // Details
   sharpness: number      // 0 to 100

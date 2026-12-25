@@ -1,3 +1,4 @@
+import { parseAdvancedPatch } from '../shared/advancedColor.js'
 import { getPhotoProfile, normalizeProfile } from '../shared/photoProfiles.js'
 
 const METRIC_RANGES = {
@@ -17,14 +18,14 @@ export function sanitizeDiagnostics(raw) {
   return safe
 }
 
-const schema = `Retorne APENAS JSON válido no seguinte formato (todos os 12 controles de recommended_edit são números; 0 quando não necessário):
+const schema = `Retorne APENAS JSON válido no seguinte formato (todos os 12 controles de recommended_edit são números; 0 quando não necessário, advancedColor é opcional):
 {
   "image_type": "portrait" | "landscape" | "indoor" | "street" | "event" | "macro" | "product" | "architecture" | "food" | "wildlife" | "other",
   "environment": "indoor" | "outdoor_sunny" | "outdoor_cloudy" | "night" | "golden_hour" | "studio" | "mixed",
   "lighting": {"quality": "soft" | "harsh" | "diffused" | "backlit" | "dim" | "balanced", "exposure": number (-2 a 2), "temperature": "cool" | "neutral" | "warm"},
   "subject": {"people": boolean, "skin_visible": boolean},
   "composition": {"quality": "good" | "needs_crop" | "distracting_elements" | "slanted", "crop_recommended": boolean, "straighten_degrees": number},
-  "recommended_edit": {"exposure": number (-2 a 2 EV), "contrast": number (-50 a 50), "highlights": number (-100 a 100), "shadows": number (-100 a 100), "whites": number (-100 a 100), "blacks": number (-100 a 100), "temperature": number (-1000 a 1000), "tint": number (-50 a 50), "saturation": number (-50 a 50), "vibrance": number (-50 a 50), "sharpness": number (0 a 100), "noise_reduction": number (0 a 100)},
+  "recommended_edit": {"exposure": number (-2 a 2 EV), "contrast": number (-50 a 50), "highlights": number (-100 a 100), "shadows": number (-100 a 100), "whites": number (-100 a 100), "blacks": number (-100 a 100), "temperature": number (-1000 a 1000), "tint": number (-50 a 50), "saturation": number (-50 a 50), "vibrance": number (-50 a 50), "sharpness": number (0 a 100), "noise_reduction": number (0 a 100), "advancedColor": {"curves": {"rgb": [0,25,50,75,100]}, "hsl": {"blue": {"hue": 0, "saturation": 0, "luminance": 0}}, "grading": {"shadows": {"hue": 210, "saturation": 0, "luminance": 0}}, "skinProtection": 80}},
   "selective": {"boxes": [[top,left,bottom,right]], "subject_edit": {"exposure": number, "shadows": number, "highlights": number, "temperature": number, "tint": number, "saturation": number, "vibrance": number, "sharpness": number, "noise_reduction": number}, "background_edit": {"exposure": number, "shadows": number, "highlights": number, "temperature": number, "tint": number, "saturation": number, "vibrance": number, "sharpness": number, "noise_reduction": number}},
   "style": string,
   "confidence": number (0 a 1),
@@ -38,6 +39,7 @@ const rules = `Você é um editor fotográfico profissional de revelação não 
 - Temperatura positiva aquece, negativa esfria; tint positivo magenta, negativo verde. Diferencie dominante indesejada de pôr do sol, luz cênica LED colorida e intenção artística. Brancos e cinzas são referência se realmente neutros; não neutralize toda a imagem pela cor predominante.
 - Preserve todos os tons naturais de pele, incluindo pele escura: não clareie a pele para padronizar, não aumente saturação ou nitidez de forma artificial. Não aplique alisamento de pele.
 - Vibrance é seletiva, saturation é global; favoreça ajustes sutis. Nitidez e redução de ruído moderadas, conforme textura e nível de luz visíveis. Não invente ISO, detalhes ou informação ausente.
+- advancedColor é OPCIONAL. Não invente um estilo: omita se não houver necessidade. Curves aceita rgb (luminância), red, green, blue; cada curva tem exatamente 5 pontos de saída 0..100 em entradas fixas 0,25,50,75,100, não decrescentes (identidade [0,25,50,75,100]); ajuste automático pequeno, geralmente até ±5 pontos. HSL aceita red, orange, yellow, green, aqua, blue, purple, magenta; hue é deslocamento ±60 graus (prefira ±8), saturation/luminance ±100 (prefira ±12). Grading aceita shadows, midtones, highlights: hue absoluto 0..359, saturation 0..100 (prefira ≤12), luminance ±100 (prefira ±8). skinProtection 0..100 atenua alterações cromáticas em matizes quentes semelhantes à pele, não detecta pessoas; use 80..100 quando houver pessoas. Mantenha cores de produto fiéis, não neutralize luz artística nem clareie pele por sua cor. Os exemplos numéricos do esquema são ilustrativos, não um preset.
 - Para selective, sugira até 4 caixas aproximadas do assunto visual principal (pessoas, objeto, animal, comida etc.), se houver motivo fotográfico claro para uma correção localizada. Cada caixa é [top,left,bottom,right] em coordenadas NORMALIZADAS INTEIRAS 0..1000 da imagem original enviada (top/bottom = Y, left/right = X). Não invente regiões em paisagens ou imagens sem assunto delimitável. Não são segmentação nem contornos exatos. Se não houver região confiável ou necessidade, use {"boxes":[],"subject_edit":{},"background_edit":{}}.
 - subject_edit e background_edit são DELTAS APÓS recommended_edit, independentes e suaves: exposição ±0.35 EV, sombras/realces ±18, temperatura ±150 K, matiz ±6, saturação ±5, vibrância ±6, nitidez 0..10, ruído 0..20. Use 0/omita quando desnecessário. O fundo é a inversão da união das regiões suaves, não um recorte. Não clareie pele por sua cor, não reconstrua ou modifique rostos ou texturas. Guarde a atmosfera, evite halos.
 - Não efetue crop ou rotação automaticamente. A composição pode ser comentada, mas a foto original deve permanecer intacta.
@@ -61,5 +63,7 @@ export function buildAnalysisPrompt(profile, instruction, diagnostic) {
 export function buildReanalysisPrompt(profile, current, feedback, diagnostic) {
   const validKeys = ['exposure','contrast','highlights','shadows','whites','blacks','temperature','tint','saturation','vibrance','sharpness','noise_reduction']
   const sliders = Object.fromEntries(validKeys.filter(k => Number.isFinite(current?.[k])).map(k => [k,current[k]]))
-  return `${rules}\n\n${context(profile, diagnostic)}\nREVISÃO: a imagem enviada é a original, e estes são os parâmetros atuais: ${JSON.stringify(sliders)}. O usuário quer: ${JSON.stringify(safeText(feedback) || 'Refine o equilíbrio.')}. Retorne valores ABSOLUTOS, não deltas. Mantenha os controles não relacionados ao pedido exatamente como estão, a menos que tecnicamente necessário. Reavalie os metadados visuais.\n\n${schema}`
+  const advancedColor=parseAdvancedPatch(current?.advancedColor)
+  if(Object.keys(advancedColor).length)sliders.advancedColor=advancedColor
+  return `${rules}\n\n${context(profile, diagnostic)}\nREVISÃO: a imagem enviada é a original, e estes são os parâmetros atuais: ${JSON.stringify(sliders)}. O usuário quer: ${JSON.stringify(safeText(feedback) || 'Refine o equilíbrio.')}. Retorne valores ABSOLUTOS, não deltas. Mantenha os controles não relacionados ao pedido exatamente como estão, a menos que tecnicamente necessário. Para advancedColor devolva somente os canais/faixas/campos que precisam mudar; omissão preserva o ajuste atual. Para zerar um controle avançado, retorne explicitamente seu valor neutro. Reavalie os metadados visuais.\n\n${schema}`
 }

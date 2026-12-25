@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut, RotateCcw, RotateCw, Undo2, Redo2, Download, Copy, Check, Flag, X, Sparkles, Loader2, Keyboard, Trash2, Sun, Palette, Aperture, CircleDashed, ChevronDown, ChevronUp, PanelRightClose, PanelRightOpen, Maximize2, Columns2 } from 'lucide-react'
-import type { AIAnalysisResult, PhotoAdjustments, PhotoItem } from '../types/photo'
+import type { AIAnalysisResult, PhotoAdjustments, PhotoItem, AdvancedColor } from '../types/photo'
 import { DEFAULT_ADJUSTMENTS, SAFE_BOUNDS } from '../types/photo'
 import { ImageEditingService } from '../services/imageEditingService'
 import { ADJUSTMENT_GROUPS, buildHistogram, getReview, isReady, type AdjustmentGroup } from '../services/workspaceFlow'
@@ -13,6 +13,9 @@ import { normalizeMasks, suggestTonalMasks } from '../services/localMasks'
 import { renderMaskOverlay } from '../services/maskOverlay'
 import type { LocalMask } from '../types/photo'
 import { SyncAdjustmentsDialog } from './SyncAdjustmentsDialog'
+import { hasAdvancedColor } from '../../shared/advancedColor.js'
+import { AdvancedColorPanel } from './AdvancedColorPanel'
+import type { ColorPreset } from '../services/colorPresets'
 import { StudioResizeHandle } from './StudioResizeHandle'
 import { DEFAULT_STUDIO_LAYOUT,loadStudioLayout,saveStudioLayout,getPanelWidthBounds,getFilmHeightBounds,getMobilePanelBounds,clampLayoutSize,type StudioLayoutPreferences } from '../services/studioLayout'
 
@@ -30,6 +33,7 @@ interface StudioEditorProps extends WorkspaceActions {
   selectedPhoto:PhotoItem
   onSelectPhoto:(photo:PhotoItem)=>void
   onUpdatePhotoAdjustments:(id:string,adjustments:PhotoAdjustments,newAnalysis?:AIAnalysisResult,mergeKey?:string)=>void
+  onApplyColorPreset:(preset:ColorPreset,ids:string[])=>void
   onSyncAdjustments:(source:PhotoItem,ids:string[],groups:AdjustmentGroup[])=>void
   onReanalyze:(photo:PhotoItem,adjustments:PhotoAdjustments,feedback:string)=>Promise<AIAnalysisResult|null>
   onExportSinglePhoto:(photo:PhotoItem)=>void
@@ -123,6 +127,7 @@ export function StudioEditor(props:StudioEditorProps) {
   const [loadError,setLoadError]=useState('')
   const [size,setSize]=useState({width:640,height:480})
   const canvasRef=useRef<HTMLCanvasElement>(null)
+  const lastPreviewSource=useRef<HTMLImageElement|null>(null)
   const viewportRef=useRef<HTMLDivElement>(null)
   const frameRef=useRef<HTMLDivElement>(null)
   const filmRef=useRef<HTMLDivElement>(null)
@@ -155,19 +160,30 @@ export function StudioEditor(props:StudioEditorProps) {
   },[photo.id,photo.originalUrl])
   useEffect(()=>{
     if(source?.id!==photo.id||!canvasRef.current)return
-    const token=requestAnimationFrame(()=>{
+    const heavy=hasAdvancedColor(adjustments.advancedColor)||masks.some(m=>m.enabled&&m.opacity>0&&Object.values(m.edits).some(v=>v!==0))
+    const interactive=heavy&&lastPreviewSource.current===source.img
+    let refine:ReturnType<typeof setTimeout>|undefined
+    const render=(maxDimension:number)=>{
       try {
-        const canvas=canvasRef.current!
-        ImageEditingService.renderToCanvas(source.img,canvas,adjustments,{maxDimension:masks.some(m=>m.enabled&&m.opacity>0&&Object.values(m.edits).some(v=>v!==0))?1050:1300})
+        const canvas=canvasRef.current
+        if(!canvas)return
+        ImageEditingService.renderToCanvas(source.img,canvas,adjustments,{maxDimension})
         const sample=document.createElement('canvas')
         const scale=Math.min(1,180/Math.max(canvas.width,canvas.height))
         sample.width=Math.max(1,Math.round(canvas.width*scale));sample.height=Math.max(1,Math.round(canvas.height*scale))
         const ctx=sample.getContext('2d',{willReadFrequently:true})!
         ctx.drawImage(canvas,0,0,sample.width,sample.height)
         setRendered({id:photo.id,width:canvas.width,height:canvas.height,adjustments,histogram:buildHistogram(ctx.getImageData(0,0,sample.width,sample.height).data)});setLoadError('')
+        lastPreviewSource.current=source.img
       } catch {setLoadError('Não foi possível renderizar a prévia.')}
+    }
+    const token=requestAnimationFrame(()=>{
+      // Responsive first pass while changing advanced/local controls, then
+      // refine after a short pause. Both passes use the actual export engine.
+      render(interactive?720:heavy?1050:1300)
+      if(interactive)refine=setTimeout(()=>render(1050),200)
     })
-    return()=>cancelAnimationFrame(token)
+    return()=>{cancelAnimationFrame(token);if(refine!==undefined)clearTimeout(refine)}
   },[source,photo.id,adjustments,masks])
   useEffect(()=>{
     const el=viewportRef.current;if(!el)return
@@ -198,11 +214,13 @@ export function StudioEditor(props:StudioEditorProps) {
     window.addEventListener('keydown',down);window.addEventListener('keyup',up);window.addEventListener('blur',blur)
     return()=>{window.removeEventListener('keydown',down);window.removeEventListener('keyup',up);window.removeEventListener('blur',blur)}
   },[props.keyboardEnabled,showSync,shortcuts,photo,index,photos,busy,props.onUndo,props.onRedo,props.onReview])
+  const showEdited=()=>{setMode(v=>v==='original'?'edited':v);setHold(false)}
+  const updateAdvanced=(value:AdvancedColor,key?:string)=>{showEdited();props.onUpdatePhotoAdjustments(photo.id,{...adjustments,advancedColor:value},undefined,key?'advanced-'+key:undefined)}
   const update=(key:NumericKey,value:number)=>{setMode(v=>v==='original'?'edited':v);setHold(false);props.onUpdatePhotoAdjustments(photo.id,{...adjustments,[key]:value},undefined,key)}
   const reanalyze=async()=>{
     if(!prompt.trim()||busy||reanalyzing)return
     setReanalyzing(true);setAnalysisError('')
-    try{const result=await props.onReanalyze(photo,adjustments,prompt.trim());if(result){props.onUpdatePhotoAdjustments(photo.id,result.recommended_edit,result);setPrompt('')}}
+    try{const result=await props.onReanalyze(photo,adjustments,prompt.trim());if(result){showEdited();props.onUpdatePhotoAdjustments(photo.id,result.recommended_edit,result);setPrompt('')}}
     catch(e){setAnalysisError(e instanceof Error?e.message:'Não foi possível reanalisar a foto.')}
     finally{setReanalyzing(false)}
   }
@@ -279,7 +297,11 @@ export function StudioEditor(props:StudioEditorProps) {
         {layout.histogramOpen&&<div className="shrink-0 max-h-[28%] overflow-auto"><Histogram data={activePreview?rendered.histogram:null} original={canSplit?originalHistogram:null}/></div>}
         <div role="tablist" aria-label="Grupos de edição" className="flex border-b border-[var(--border-color)] shrink-0 overflow-x-auto">{tabs.map(([key,label,Icon])=><button key={key} role="tab" aria-selected={tab===key} onClick={()=>{setTab(key);setPositioning(false);if(key==='masks')setMode(canSplit?'edited':'original')}} className={'flex-1 min-w-[52px] flex flex-col items-center gap-1 py-2.5 text-xs font-medium border-b-2 '+(tab===key?'text-[var(--text-primary)] border-[#FFC72C]':'text-[var(--text-secondary)] border-transparent hover:bg-[var(--bg-elevated)]')}><Icon className="w-4.5 h-4.5"/>{label}</button>)}</div>
         <div role="tabpanel" className="studio-control-scroll flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-4">
-          {tab!=='analysis'&&tab!=='masks'&&<>
+          {tab==='color'&&<AdvancedColorPanel adjustments={adjustments} disabled={busy} onChange={updateAdvanced} photoId={photo.id} photoIds={photos.map(p=>p.id)} selection={props.selection} onApplyPreset={(preset,ids)=>{showEdited();props.onApplyColorPreset(preset,ids)}}>
+            <h3 className="text-sm font-semibold text-[var(--text-secondary)]">{ADJUSTMENT_GROUPS.color.label}</h3>
+            <div className="studio-control-grid">{tabKeys.color.map(key=><AdjustmentControl key={photo.id+key} name={key} value={adjustments[key]??0} disabled={busy} onChange={n=>update(key,n)}/>)}</div>
+          </AdvancedColorPanel>}
+          {tab!=='analysis'&&tab!=='masks'&&tab!=='color'&&<>
             <h3 className="text-sm font-semibold text-[var(--text-secondary)]">{ADJUSTMENT_GROUPS[tab].label}</h3>
             <div className="studio-control-grid">{tabKeys[tab].map(key=><AdjustmentControl key={photo.id+key} name={key} value={adjustments[key]??0} disabled={busy} onChange={n=>update(key,n)}/>)}</div>
             {tab==='geometry'&&<div className="flex gap-2"><button className={buttonClass+' flex-1'} disabled={busy} onClick={()=>update('rotation',(((adjustments.rotation??0)-90+180)%360+360)%360-180)}><RotateCcw className="w-4 h-4"/>-90°</button><button className={buttonClass+' flex-1'} disabled={busy} onClick={()=>update('rotation',(((adjustments.rotation??0)+90+180)%360+360)%360-180)}><RotateCw className="w-4 h-4"/>+90°</button></div>}
@@ -298,8 +320,8 @@ export function StudioEditor(props:StudioEditorProps) {
           </div>}
         </div>
         <div className="studio-panel-footer px-3 py-2 border-t border-[var(--border-color)] bg-[var(--bg-subtle)] flex gap-2 shrink-0">
-          <button className={buttonClass+' flex-1'} disabled={busy} title="Restaurar todos os ajustes, incluindo máscaras" onClick={()=>props.onUpdatePhotoAdjustments(photo.id,{...DEFAULT_ADJUSTMENTS})}><RotateCcw className="w-3.5 h-3.5"/>Restaurar</button>
-          <button className={buttonClass+' flex-1'} disabled={busy||!photo.analysis} onClick={()=>photo.analysis&&props.onUpdatePhotoAdjustments(photo.id,{...photo.analysis.recommended_edit,masks:adjustments.masks})}><Sparkles className="w-3.5 h-3.5"/>Revelação IA</button>
+          <button className={buttonClass+' flex-1'} disabled={busy} title="Restaurar todos os ajustes, inclusive cor avançada e máscaras" onClick={()=>{showEdited();props.onUpdatePhotoAdjustments(photo.id,{...DEFAULT_ADJUSTMENTS})}}><RotateCcw className="w-3.5 h-3.5"/>Restaurar</button>
+          <button className={buttonClass+' flex-1'} disabled={busy||!photo.analysis} onClick={()=>{if(photo.analysis){showEdited();props.onUpdatePhotoAdjustments(photo.id,{...photo.analysis.recommended_edit,masks:adjustments.masks})}}}><Sparkles className="w-3.5 h-3.5"/>Revelação IA</button>
         </div>
       </aside>}
     </div>

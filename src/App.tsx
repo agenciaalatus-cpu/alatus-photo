@@ -24,6 +24,7 @@ import { analyzeImageLocally } from './services/imageAnalysisService'
 import { samplePhotoPixels, measurePixels } from './services/photoDiagnostics'
 import { selectMasksForAutomaticEdit } from './services/localMasks'
 import { calibrateAnalysis } from './services/editorialCalibration'
+import { applyColorPreset, type ColorPreset } from './services/colorPresets'
 import { planBatchHarmony } from './services/batchHarmony'
 import { ImageEditingService } from './services/imageEditingService'
 import { ExportService } from './services/exportService'
@@ -449,6 +450,8 @@ export function App() {
         const img = new Image()
         img.src = photo.originalUrl
         await img.decode()
+        // Skip obsolete work before the expensive color pipeline, too.
+        if(!latestPhotos.current.some(p=>p.id===photo.id&&p.originalUrl===photo.originalUrl&&p.userAdjustments===adjustments))return
         // Only the newest adjustment set may publish a thumbnail.
         const editedUrl = ImageEditingService.generatePreviewUrl(img, adjustments, 800)
         setPhotos((prev) => prev.map((p) =>
@@ -497,6 +500,15 @@ export function App() {
     })
     commitEdit({changes,label:'Sincronização de ajustes',at:Date.now()})
     notify(changes.length?`Ajustes sincronizados em ${changes.length} foto(s).`:'As fotos já tinham esses ajustes.')
+  }
+  const handleApplyColorPreset=(preset:ColorPreset,ids:string[])=>{
+    if(activeRunRef.current||!ids.length)return
+    const changes=resolveScope(latestPhotos.current,ids).flatMap(p=>{
+      const change=manualChange(p,applyColorPreset(preset,p.userAdjustments))
+      return change?[change]:[]
+    })
+    commitEdit({changes,label:'Preset: '+preset.name,at:Date.now()})
+    notify(changes.length?`Preset aplicado em ${changes.length} foto(s).`:'As fotos já tinham esse estilo.')
   }
   const moveTimeline=(direction:'undo'|'redo')=>{
     if(activeRunRef.current)return
@@ -575,6 +587,7 @@ export function App() {
             onSelectPhoto={setSelectedPhoto}
             onUpdatePhotoAdjustments={handleUpdatePhotoAdjustments}
             onSyncAdjustments={handleSyncAdjustments}
+            onApplyColorPreset={handleApplyColorPreset}
             onReanalyze={handleReanalyze}
             onExportSinglePhoto={handleExportSinglePhoto}
             onRemovePhoto={handleRemovePhoto}

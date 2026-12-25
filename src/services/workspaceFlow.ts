@@ -1,10 +1,12 @@
 import type { PhotoItem, PhotoAdjustments, AIAnalysisResult, ReviewMark } from '../types/photo.ts'
+import { normalizeAdvancedColor } from '../../shared/advancedColor.js'
 import { MAX_MASKS, normalizeMasks } from './localMasks.ts'
 import { DEFAULT_ADJUSTMENTS } from '../types/photo.ts'
 
 export const ADJUSTMENT_GROUPS = {
   light: { label: 'Luz e contraste', keys: ['exposure','contrast','highlights','shadows','whites','blacks'] },
   color: { label: 'Cor e balanço de branco', keys: ['temperature','tint','saturation','vibrance'] },
+  advanced: { label: 'Curvas, HSL e color grading', keys: [] },
   detail: { label: 'Nitidez e ruído', keys: ['sharpness','noise_reduction'] },
   geometry: { label: 'Rotação', keys: ['rotation'] },
   selective: { label: 'Máscaras tonais e de cor (sem posições)', keys: [] }
@@ -60,6 +62,7 @@ export function resolveScope(photos: readonly PhotoItem[], ids?: readonly string
 export function mergeAdjustmentGroups(source: PhotoAdjustments, target: PhotoAdjustments, groups: readonly AdjustmentGroup[]) {
   const next = { ...target }
   for (const group of groups) {
+    if(group==='advanced'){next.advancedColor=source.advancedColor?normalizeAdvancedColor(source.advancedColor):undefined;continue}
     if(group==='selective'){
       const local=normalizeMasks(target.masks).filter(m=>m.kind==='region')
       const portable=normalizeMasks(source.masks).filter(m=>m.kind!=='region')
@@ -72,6 +75,7 @@ export function mergeAdjustmentGroups(source: PhotoAdjustments, target: PhotoAdj
 }
 export function sameAdjustments(a: PhotoAdjustments,b: PhotoAdjustments) {
   return (Object.keys(DEFAULT_ADJUSTMENTS) as Array<keyof PhotoAdjustments>).every(k => (a[k] ?? DEFAULT_ADJUSTMENTS[k]) === (b[k] ?? DEFAULT_ADJUSTMENTS[k])) &&
+    JSON.stringify(normalizeAdvancedColor(a.advancedColor)) === JSON.stringify(normalizeAdvancedColor(b.advancedColor)) &&
     JSON.stringify(a.crop ?? null) === JSON.stringify(b.crop ?? null) &&
     JSON.stringify(normalizeMasks(a.masks)) === JSON.stringify(normalizeMasks(b.masks))
 }

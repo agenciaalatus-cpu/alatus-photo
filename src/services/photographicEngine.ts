@@ -1,4 +1,5 @@
 import type { PhotoAdjustments } from '../types/photo.ts'
+import { applyAdvancedColor } from './advancedColorEngine.ts'
 
 const clamp = (value: number, min = 0, max = 1) =>
   Math.max(min, Math.min(max, value))
@@ -171,6 +172,7 @@ export function sharpenPhotographicDetail(data: Uint8ClampedArray, width: number
 
 export function processPhotographicPixels(data: Uint8ClampedArray, width: number, height: number, a: PhotoAdjustments): void {
   applyPhotographicTone(data, a)
+  applyAdvancedColor(data, a.advancedColor)
   reducePhotographicNoise(data, width, height, a.noise_reduction)
   sharpenPhotographicDetail(data, width, height, a.sharpness)
 }

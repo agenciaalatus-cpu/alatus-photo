@@ -1,4 +1,5 @@
 import type { AIAnalysisResult, PhotoAdjustments } from '../types/photo.ts'
+import { hasAdvancedPatch, mergeAdvancedPatch } from '../../shared/advancedColor.js'
 import { validateAIAnalysis } from './imageAnalysisService.ts'
 
 export class GeminiRequestError extends Error {
@@ -58,7 +59,7 @@ export async function requestGeminiAnalysis(
     // Reanalysis may intentionally return only modified sliders. Preserve the rest.
     const valid = edits && typeof edits === 'object' && (
       currentAdjustments
-        ? editKeys.some(key => Number.isFinite(edits[key])) &&
+        ? (editKeys.some(key => Number.isFinite(edits[key])) || hasAdvancedPatch(edits.advancedColor)) &&
           editKeys.every(key => !(key in edits) || Number.isFinite(edits[key]))
         : editKeys.every(key => Number.isFinite(edits[key]))
     )
@@ -71,6 +72,7 @@ export async function requestGeminiAnalysis(
       for (const key of editKeys) if (Number.isFinite(edits[key])) {
         revised[key] = edits[key] === currentAdjustments[key] ? currentAdjustments[key] : validated.recommended_edit[key]
       }
+      if(hasAdvancedPatch(edits.advancedColor))revised.advancedColor=mergeAdvancedPatch(currentAdjustments.advancedColor,edits.advancedColor)
       validated.recommended_edit = revised
     }
     return validated
