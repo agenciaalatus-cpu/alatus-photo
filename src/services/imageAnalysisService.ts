@@ -2,6 +2,7 @@ import type { AIAnalysisResult, PhotoAdjustments, PhotoDiagnostics, StyleProfile
 import { SAFE_BOUNDS, DEFAULT_ADJUSTMENTS } from '../types/photo.ts'
 import { recommendLocal } from './editorialCalibration.ts'
 import { parseGeminiMasks } from './localMasks.ts'
+import { hasAdvancedPatch, normalizeAdvancedColor } from '../../shared/advancedColor.js'
 import { measureImage } from './photoDiagnostics.ts'
 
 /**
@@ -36,6 +37,8 @@ export function validateAndNormalizeAdjustments(raw: any, peoplePresent: boolean
     noise_reduction: clamp(Number(raw.noise_reduction ?? 0), SAFE_BOUNDS.noise_reduction.min, SAFE_BOUNDS.noise_reduction.max),
     rotation: clamp(Number(raw.rotation ?? raw.straighten_degrees ?? 0), SAFE_BOUNDS.rotation.min, SAFE_BOUNDS.rotation.max)
   }
+
+  if(hasAdvancedPatch(raw.advancedColor))normalized.advancedColor=normalizeAdvancedColor(raw.advancedColor)
 
   // Section 17: Skin preservation rules
   if (peoplePresent) {

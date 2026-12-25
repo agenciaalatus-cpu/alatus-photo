@@ -275,3 +275,10 @@ summary::-webkit-details-marker { display: none; }
 details[open] > .studio-details-summary::after { content: '−'; }
 .studio-dock-compact { overflow-y: auto; }
 .studio-dock-compact .studio-control-scroll { flex: none; overflow: visible; }
+
+/* Functional hue/saturation wheel; zero saturation at the neutral center. */
+.alatus-color-wheel {
+  background: radial-gradient(circle, #9c9c9c 0%, #9c9c9c00 72%),
+    conic-gradient(from 90deg, #ff0000, #ffff00, #00ff00, #00ffff, #0000ff, #ff00ff, #ff0000);
+  border: 1px solid var(--border-color);
+}

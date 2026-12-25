@@ -1,5 +1,7 @@
 import { getPhotoProfile, normalizeProfile } from '../../shared/photoProfiles.js'
 import type { AIAnalysisResult, PhotoAdjustments, PhotoDiagnostics, StyleProfile } from '../types/photo.ts'
+import { calibrateAdvancedColor } from '../../shared/advancedColor.js'
+import { applyAdvancedColor } from './advancedColorEngine.ts'
 import { applyPhotographicTone } from './photographicEngine.ts'
 import { scaleSuggestedMasks } from './localMasks.ts'
 import { measurePixels } from './photoDiagnostics.ts'
@@ -130,5 +132,20 @@ export function calibrateAnalysis(
       summary = [summary,'Exposição automática limitada para preservar realces próximos da saturação.'].filter(Boolean).join(' ')
     }
   }
+  // Optional editorial color is bounded and tested against the actual pixel sample.
+  // Do not stack a strong grade or curve that introduces substantial new clipping.
+  let advanced=calibrateAdvancedColor(raw.advancedColor,intensity,style,people)
+  if(advanced&&sample?.length){
+    const baseline=new Uint8ClampedArray(sample)
+    applyPhotographicTone(baseline,adjusted)
+    const ceiling=Math.max(.025,measurePixels(baseline).clippedRatio+.015)
+    for(let step=0;step<4&&advanced;step++){
+      const candidate=baseline.slice()
+      applyAdvancedColor(candidate,advanced)
+      if(measurePixels(candidate).clippedRatio<=ceiling)break
+      advanced=step===3?undefined:calibrateAdvancedColor(raw.advancedColor,intensity*(.5**(step+1)),style,people)
+    }
+  }
+  if(advanced)adjusted.advancedColor=advanced
   return { ...analysis, reasoning_summary:summary, style: normalizeProfile(style), recommended_edit: adjusted, suggestedMasks:scaleSuggestedMasks(analysis,intensity), diagnostics: d }
 }
