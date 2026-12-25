@@ -1,10 +1,12 @@
 import { useId,useRef,useState,type ReactNode } from 'react'
-import { RotateCcw,Save,Trash2 } from 'lucide-react'
+import { RotateCcw,Save,Trash2,Download,Upload,Loader2 } from 'lucide-react'
 import type { AdvancedColor,CurveChannel,HslBand,GradeZone,ColorTriplet,PhotoAdjustments } from '../types/photo'
 import { CURVE_CHANNELS,CURVE_INPUTS,HSL_BANDS,GRADE_ZONES,normalizeAdvancedColor } from '../../shared/advancedColor.js'
 import { sampleToneCurve } from '../services/advancedColorEngine'
-import { loadColorPresets,saveColorPresets,createColorPreset,MAX_COLOR_PRESETS,type ColorPreset } from '../services/colorPresets'
+import { loadColorPresets,saveColorPresets,createColorPreset,MAX_COLOR_PRESETS,isLightroomPreset,uniquePresetName,serializeNativePreset,type ColorPreset } from '../services/colorPresets'
 import { buttonClass,primaryClass } from './WorkspaceToolbar'
+import { decodePresetBytes,exportLightroomXmp,exportLightroomZip,importPresetDocument,MAX_PRESET_BYTES } from '../services/lightroomXmp'
+import { safeFilenamePart } from '../services/exportIntegrity'
 
 const clamp=(v:number,min:number,max:number)=>Math.min(max,Math.max(min,v))
 const curveLabels:Record<CurveChannel,string>={rgb:'RGB',red:'Vermelho',green:'Verde',blue:'Azul'}
@@ -105,6 +107,11 @@ function Presets({adjustments,photoId,photoIds,selection,disabled,onApply}:{adju
   const [scope,setScope]=useState<'current'|'selected'|'all'>('current')
   const [message,setMessage]=useState('')
   const [confirmDelete,setConfirmDelete]=useState(false)
+  const [importing,setImporting]=useState(false)
+  const [exporting,setExporting]=useState(false)
+  const [importErrors,setImportErrors]=useState<string[]>([])
+  const upload=useRef<HTMLInputElement>(null)
+  const busy=disabled||importing||exporting
   const active=presets.find(p=>p.id===selectedId)
   const ids=scope==='current'?[photoId]:scope==='selected'?photoIds.filter(id=>selection.has(id)):photoIds
   const persist=(next:ColorPreset[])=>{
@@ -116,14 +123,72 @@ function Presets({adjustments,photoId,photoIds,selection,disabled,onApply}:{adju
     const preset=createColorPreset(crypto.randomUUID(),name,adjustments)
     if(persist([...presets,preset])){setSelectedId(preset.id);setName('');setConfirmDelete(false);setMessage('Preset salvo neste navegador.')}
   }
+  const importFiles=async(files:File[])=>{
+    if(busy||!files.length)return
+    setImporting(true);setImportErrors([]);setMessage('')
+    const next=[...presets],errors:string[]=[]
+    let imported=0,lastId=''
+    try{
+      // Bounded file selection and storage; no networking.
+      for(const file of files.slice(0,MAX_COLOR_PRESETS)){
+        if(next.length>=MAX_COLOR_PRESETS){errors.push('Limite de '+MAX_COLOR_PRESETS+' presets atingido; arquivos restantes não foram importados.');break}
+        try{
+          if(file.size>MAX_PRESET_BYTES)throw Error('Arquivo excede o limite de 1 MB.')
+          const text=decodePresetBytes(await file.arrayBuffer()),preset=importPresetDocument(text,file.name,crypto.randomUUID())
+          const named={...preset,name:uniquePresetName(preset.name,next)}
+          next.push(named);imported++;lastId=named.id
+        }catch(error){errors.push(file.name+': '+(error instanceof Error?error.message:'Arquivo inválido.'))}
+      }
+      if(files.length>MAX_COLOR_PRESETS)errors.push('Selecione no máximo '+MAX_COLOR_PRESETS+' arquivos por importação.')
+      if(imported&&persist(next)){
+        setSelectedId(lastId);setConfirmDelete(false)
+        setMessage(imported+' preset(s) importado(s). Revise a compatibilidade antes de aplicar.')
+      }else if(!imported)setMessage('Nenhum preset importado.')
+      setImportErrors(errors)
+    }finally{setImporting(false)}
+  }
+  const triggerDownload=(blob:Blob,filename:string)=>{
+    const url=URL.createObjectURL(blob),a=document.createElement('a')
+    a.href=url;a.download=filename;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),15000)
+  }
+  const downloadAll=async()=>{
+    if(busy||!presets.length)return
+    setExporting(true)
+    try{
+      const blob=await exportLightroomZip(presets)
+      triggerDownload(blob,'Alatus-Photo-Presets.zip')
+      setMessage('Biblioteca XMP gerada. Importe o ZIP no Lightroom Classic ou extraia os arquivos.')
+    }catch{setMessage('Não foi possível gerar a biblioteca de presets.')}finally{setExporting(false)}
+  }
+  const download=(format:'xmp'|'json')=>{
+    if(!active||busy)return
+    try{
+      const text=format==='xmp'?exportLightroomXmp(active):serializeNativePreset(active)
+      const blob=new Blob([text],{type:format==='xmp'?'application/rdf+xml;charset=utf-8':'application/json;charset=utf-8'})
+      triggerDownload(blob,(safeFilenamePart(active.name).slice(0,80)||'Alatus - Preset')+(format==='xmp'?'.xmp':'.alatus.json'))
+      setMessage(format==='xmp'?'Arquivo XMP gerado. A conversão é aproximada; importe no Lightroom.':'Backup Alatus gerado.')
+    }catch{setMessage('Não foi possível gerar o arquivo de preset.')}
+  }
   return <div className="space-y-4">
-    <div><h3 className="text-sm font-semibold">Meus presets</h3><p className="text-xs text-[var(--text-secondary)] mt-1">Salve seu estilo de cor e contraste. Exposição, balanço de branco, detalhes, geometria e máscaras de cada foto são preservados.</p></div>
-    <div className="rounded-lg border border-[var(--border-color)] p-3 space-y-2"><label className="text-sm font-medium block">Nome do novo preset<input className={selectStyle+' mt-1.5'} disabled={disabled} value={name} maxLength={60} placeholder="Ex.: Aviva Church – Natural" onChange={e=>setName(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();save()}}}/></label><button className={primaryClass+' w-full'} disabled={disabled||!name.trim()||presets.length>=MAX_COLOR_PRESETS} onClick={save}><Save className="w-4 h-4"/>Salvar estilo desta foto</button></div>
-    <label className="block text-sm font-medium">Preset salvo<select className={selectStyle+' mt-1.5'} value={selectedId} onChange={e=>{setSelectedId(e.target.value);setConfirmDelete(false);setMessage('')}}><option value="">Selecione um preset</option>{presets.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
-    <label className="block text-sm font-medium">Aplicar em<select className={selectStyle+' mt-1.5'} value={scope} onChange={e=>setScope(e.target.value as typeof scope)}><option value="current">Foto atual</option><option value="selected">Fotos selecionadas ({photoIds.filter(id=>selection.has(id)).length})</option><option value="all">Lote inteiro ({photoIds.length})</option></select></label>
-    <button className={primaryClass+' w-full'} disabled={disabled||!active||!ids.length} onClick={()=>{if(active){onApply(active,ids);setMessage('Pronto. Você pode desfazer o preset no histórico de edição.')}}}>Aplicar a {ids.length} foto(s)</button>
-    {active&&<div>{confirmDelete?<div className="flex gap-2"><button className={buttonClass+' flex-1'} onClick={()=>setConfirmDelete(false)}>Cancelar</button><button className={buttonClass+' flex-1 !text-rose-400'} disabled={disabled} onClick={()=>{if(persist(presets.filter(p=>p.id!==active.id))){setSelectedId('');setConfirmDelete(false);setMessage('Preset excluído. As edições anteriores permanecem.')}}}>Confirmar exclusão</button></div>:<button className={buttonClass+' w-full'} disabled={disabled} onClick={()=>setConfirmDelete(true)}><Trash2 className="w-4 h-4"/>Excluir preset</button>}</div>}
-    <p className="text-xs text-[var(--text-secondary)]">{presets.length}/{MAX_COLOR_PRESETS} presets · Salvos somente neste navegador.</p>
+    <div><h3 className="text-sm font-semibold">Meus presets</h3><p className="text-xs text-[var(--text-secondary)] mt-1">Salve seus estilos ou importe presets do Lightroom (.xmp). Os novos estilos do Alatus preservam a exposição, balanço de branco, detalhes e máscaras de cada foto. Presets importados podem incluir ajustes de luz e detalhes.</p></div>
+    <div className="rounded-lg border border-[var(--border-color)] p-3 space-y-2">
+      <label className="text-sm font-medium block">Nome do novo preset<input className={selectStyle+' mt-1.5'} disabled={busy} value={name} maxLength={60} placeholder="Ex.: Aviva Church – Natural" onChange={e=>setName(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!busy){e.preventDefault();save()}}}/></label>
+      <button className={primaryClass+' w-full'} disabled={busy||!name.trim()||presets.length>=MAX_COLOR_PRESETS} onClick={save}><Save className="w-4 h-4"/>Salvar estilo desta foto</button>
+      <input ref={upload} type="file" accept=".xmp,.json,application/rdf+xml,application/json" multiple hidden onChange={e=>{const files=Array.from(e.target.files??[]);e.target.value='';void importFiles(files)}}/>
+      <button className={buttonClass+' w-full'} disabled={busy||presets.length>=MAX_COLOR_PRESETS} onClick={()=>upload.current?.click()}>{importing?<Loader2 className="w-4 h-4 animate-spin"/>:<Upload className="w-4 h-4"/>}{importing?'Importando…':'Importar XMP / Alatus'}</button>
+    </div>
+    {importErrors.length>0&&<details className="rounded-lg border border-amber-500/35 p-3 text-xs" open><summary className="cursor-pointer font-semibold text-amber-500">{importErrors.length} aviso(s) na importação</summary><ul className="list-disc pl-4 mt-2 space-y-1 break-words">{importErrors.map((e,i)=><li key={i}>{e}</li>)}</ul></details>}
+    <label className="block text-sm font-medium">Preset salvo<select className={selectStyle+' mt-1.5'} disabled={busy} value={selectedId} onChange={e=>{setSelectedId(e.target.value);setConfirmDelete(false);setMessage('')}}><option value="">Selecione um preset</option>{presets.map(p=><option key={p.id} value={p.id}>{p.name}{isLightroomPreset(p)?' · Lightroom':''}</option>)}</select></label>
+    {active&&isLightroomPreset(active)&&<div className="rounded-lg border border-[var(--border-color)] p-3 space-y-2"><p className="text-sm font-semibold">Preset Lightroom · conversão parcial</p><p className="text-xs text-[var(--text-secondary)]">{Object.keys(active.basic).length} controles básicos e {Object.keys(active.advanced.curves??{}).length} curvas, {Object.keys(active.advanced.hsl??{}).length} faixas HSL, {Object.keys(active.advanced.grading??{}).length} faixas de grading. Controles ausentes são preservados.</p>{Object.keys(active.basic).some(k=>!['contrast','saturation','vibrance'].includes(k))&&<p className="text-xs text-amber-500">Este preset inclui ajustes de luz ou detalhes. Revise a foto antes de aplicar em lote.</p>}{active.notes.length>0&&<details className="text-xs text-[var(--text-secondary)]"><summary className="cursor-pointer font-semibold">Compatibilidade e ajustes ignorados ({active.notes.length})</summary><ul className="list-disc pl-4 mt-2 space-y-1 break-words">{active.notes.map((note,i)=><li key={i}>{note}</li>)}</ul></details>}</div>}
+    <label className="block text-sm font-medium">Aplicar em<select className={selectStyle+' mt-1.5'} disabled={busy} value={scope} onChange={e=>setScope(e.target.value as typeof scope)}><option value="current">Foto atual</option><option value="selected">Fotos selecionadas ({photoIds.filter(id=>selection.has(id)).length})</option><option value="all">Lote inteiro ({photoIds.length})</option></select></label>
+    <button className={primaryClass+' w-full'} disabled={busy||!active||!ids.length} onClick={()=>{if(active){onApply(active,ids);setMessage('Pronto. Você pode desfazer o preset no histórico de edição.')}}}>Aplicar a {ids.length} foto(s)</button>
+    {active&&<div className="space-y-2 border-t border-[var(--border-color)] pt-3">
+      <div className="studio-control-grid"><button className={buttonClass+' w-full'} disabled={busy} onClick={()=>download('xmp')}><Download className="w-4 h-4"/>Exportar Lightroom (.xmp)</button><button className={buttonClass+' w-full'} disabled={busy} onClick={()=>download('json')}><Download className="w-4 h-4"/>Backup Alatus (.json)</button></div>
+      <p className="text-xs text-[var(--text-secondary)]">XMP transfere somente parâmetros compatíveis. Os motores são diferentes e a aparência pode variar; proteção de pele, perfis, máscaras e balanço de branco absoluto não são exportados. JSON conserva o preset completo do Alatus.</p>
+      {confirmDelete?<div className="flex gap-2"><button className={buttonClass+' flex-1'} onClick={()=>setConfirmDelete(false)}>Cancelar</button><button className={buttonClass+' flex-1 !text-rose-400'} disabled={busy} onClick={()=>{if(persist(presets.filter(p=>p.id!==active.id))){setSelectedId('');setConfirmDelete(false);setMessage('Preset excluído. As edições anteriores permanecem.')}}}>Confirmar exclusão</button></div>:<button className={buttonClass+' w-full'} disabled={busy} onClick={()=>setConfirmDelete(true)}><Trash2 className="w-4 h-4"/>Excluir preset</button>}
+    </div>}
+    {presets.length>1&&<button className={buttonClass+' w-full'} disabled={busy} onClick={()=>void downloadAll()}>{exporting?<Loader2 className="w-4 h-4 animate-spin"/>:<Download className="w-4 h-4"/>}Exportar todos para Lightroom (.zip)</button>}
+    <p className="text-xs text-[var(--text-secondary)]">{presets.length}/{MAX_COLOR_PRESETS} presets · Salvos neste navegador. Arquivos importados não são enviados ao servidor.</p>
     {message&&<p role="status" className="text-xs text-[var(--text-secondary)]">{message}</p>}
   </div>
 }
